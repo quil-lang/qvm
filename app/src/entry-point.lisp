@@ -6,7 +6,6 @@
 
 ;;;; Entry-point into binary executable.
 
-(defvar swank:*use-dedicated-output-stream*)
 (defvar *entered-from-main* nil)
 (defvar *program-name* "qvm")
 
@@ -466,7 +465,6 @@ Copyright (c) 2016-2019 Rigetti Computing.~2%")
   (when swank-port
     (enable-debugger)
     (format-log "Starting Swank on port ~D" swank-port)
-    (setf swank:*use-dedicated-output-stream* nil)
     (swank:create-server :port swank-port
                          :dont-close t))
 
