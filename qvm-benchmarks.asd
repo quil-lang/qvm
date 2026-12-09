@@ -15,6 +15,7 @@
                                            '#:run-benchmarks))
   :pathname "bench/"
   :serial t
-  :components ((:file "package")
+  :components ((:file "benchmark-compat")
+               (:file "package")
                (:file "suite")
                (:file "quil-files")))
