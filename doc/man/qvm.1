@@ -58,7 +58,10 @@ information about the course of evaluation.
 (Server Mode) Run the QVM in Server Mode. Start an HTTP server and
 process HTTP API calls. To stop the server, use Ctrl-C.
 .IP "--host"
-Host on which to start the server. The default is "0.0.0.0".
+Host on which to start the server. The default is "127.0.0.1", which
+only accepts connections from the local machine. Use "0.0.0.0" to
+accept connections on all interfaces; the server has no
+authentication of its own.
 .IP "--benchmark [<n>]"
 (Benchmark Mode) Run the QVM benchmark on <n> qubits. The default is 26.
 .IP "-p <port>, --port <port>"
@@ -72,11 +75,17 @@ an individual Quil program. The default is 65536.
 Force the number of parallel workers to be <n>. By default, this is
 the number of logical cores of the host machine.
 .IP "--time-limit <limit-ms>"
-(Server Mode) Limit the amount of time for a single request to
-approximately <limit-ms> milliseconds. By default, this value is 0,
-which indicates an unlimited amount of time is allowed.
+(Server Mode) Limit the time taken to handle a single request to
+approximately <limit-ms> milliseconds. The limit is checked between
+instructions, so a single long gate application may overrun it. By
+default, this value is 0, which indicates an unlimited amount of time
+is allowed.
 .IP "--qubit-limit <n>"
-(Server Mode) Limit requests to consuming <n> qubits.
+(Server Mode) Limit requests to consuming <n> qubits. Regardless of
+this limit, requests are refused if the memory they need isn't
+available. This includes the memory for wavefunctions that are
+allocated natively (see --default-allocation), and for copies of
+them, the request itself, and its results.
 .IP "--parallelization-limit <n>"
 Specify the number of qubits a program must contain before parallelization
 kicks in. The default value is unspecified.
@@ -101,7 +110,7 @@ Indicates an optimization level, which should be a non-negative integer.
 .IP "--safe-include-directory <dir>"
 Restrict the Quil INCLUDE directive exclusively to <dir>.
 .IP "--default-allocation" <alloc-kind>
-Select where wavefunctions get allocated. The argument <alloc-kind>
+Select where wavefunctions and density matrices get allocated. The argument <alloc-kind>
 can either be "native" (default) for native allocation, or "foreign"
 for C-compatible allocation. The benefit of C-compatible allocation is
 that the compiled heap size (as specified by QVM_WORKSPACE at
@@ -109,9 +118,9 @@ compile-time) does not limit the wavefunction size, but may lead to less
 predictable memory performance.
 .IP "--shared <name>"
 (Server Mode) Run the QVM in shared memory mode. This allocates the
-wavefunction in POSIX shared memory named <name>. If <name> is an
-empty string, then a name will be generated. The --qubits argument
-must be specified.
+wavefunction in POSIX shared memory named <name>, which only the user
+running the QVM may access. If <name> is an empty string, then a name
+will be generated. The --qubits argument must be specified.
 .IP "--simulation-method <name>"
 The QVM executes Quil using the simulation method indicated by <name>.
 Currently, there is support for the following methods: "pure-state",
@@ -129,7 +138,7 @@ versions are adequate.
 Disable all non-essential printed output to stdout (banner, etc.).
 .IP "--log-level"
 Maximum logging level. Any logs with a less sever level will be
-ignored. Available options are "debug" (default), "info", "notice",
+ignored. Available options are "debug", "info" (default), "notice",
 "warning", "err", "crit", "alert", or "emerg".
 .IP "--benchmark <qubits>"
 Perform a benchmark on <qubits> number of qubits (default is
@@ -152,6 +161,10 @@ the changes you make to the wavefunction data are correct. It is
 possible to corrupt the shared memory, produce invalid wavefunctions
 (e.g., not of unit norm), or corrupt the QVM process itself (e.g., by
 not respecting the offset).
+
+The server handles requests that use the shared wavefunction one at a
+time, but it can't coordinate with other processes that access the
+shared memory directly.
 
 When shared memory mode is enabled, a UNIX domain socket is opened
 with the specified name in the /tmp directory. When a client connects
@@ -184,9 +197,10 @@ accomplish tasks. In this section, we describe each such request.
 follow standard REST conventions.)
 
 The payload of the POST request is always a JSON object (i.e.,
-dictionary). There are a few keys that are common across all
-requests. The one required key is "type", which indicates the type of
-request being made.
+dictionary), of at most 16 MiB, whose size is given by a
+Content-Length header. There are a few keys that are common
+across all requests. The one required key is "type", which indicates
+the type of request being made.
 
 In order to control randomness, an optional "rng-seed" key may be
 provided, which should be a non-negative integer. (Otherwise, the seed
@@ -201,6 +215,18 @@ Similarly, "measurement-noise" is a list of three numbers in the unit
 interval, corresponding to the probabilities of a Pauli X, Y, or Z
 error happening on a qubit just before it is measured. The three
 probabilities of each list must not sum to more than one.
+
+If a request fails, the response has an error status and a JSON
+object whose "status" key describes the error. The status is 400 if
+the request is invalid, 411 or 413 if its payload has no
+Content-Length or is too large, 503 if the server lacks the memory for
+it at the moment or it exceeds the time limit, and 500 if an error
+occurred while running the program. Errors within the server itself
+are only described in its log, unless it was started with --debug.
+
+A request may ask for at most 100,000,000 trials, and at most
+100,000,000 values, such as the measured bits of a "multishot-measure"
+request. The server handles at most 64 requests at once.
 
 "ping" \- Ping the server.
 .RS

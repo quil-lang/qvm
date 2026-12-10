@@ -37,8 +37,8 @@
     (("host")
      :type string
      :optional t
-     :initial-value "0.0.0.0"
-     :documentation "Host on which to start the QVM server")
+     :initial-value "127.0.0.1"
+     :documentation "Host on which to start the QVM server (use 0.0.0.0 to listen on all interfaces)")
 
     (("port" #\p)
      :type integer
@@ -64,7 +64,7 @@
     (("time-limit")
      :type integer
      :initial-value 0
-     :documentation "Time limit for computations (0 => unlimited, ms)")
+     :documentation "Time limit for handling each request (0 => unlimited, ms)")
 
     (("qubit-limit")
      :type integer
@@ -162,7 +162,7 @@
     (("log-level")
      :type string
      :optional t
-     :initial-value "debug"
+     :initial-value "info"
      :documentation "Maximum logging level (\"debug\", \"info\", \"notice\", \"warning\", \"err\", \"crit\", \"alert\", or \"emerg\")")
 
     (("hide-wavefunction")
@@ -235,9 +235,9 @@ Copyright (c) 2016-2019 Rigetti Computing.~2%")
 (defun start-server-app (host port)
   (check-type port (or null (integer 0 65535))
               "The port must be between 0 and 65535.")
-  (format-log "Starting server on port ~D." port)
+  (format-log :info "Starting server on port ~D." port)
   (unless (null *qubit-limit*)
-    (format-log "Server is limited to ~D qubit~:P." *qubit-limit*))
+    (format-log :info "Server is limited to ~D qubit~:P." *qubit-limit*))
   (start-server host port)
   ;; TODO? Make this join the thread, instead of spinning in a loop.
   (loop (sleep 1)))
@@ -464,7 +464,7 @@ Copyright (c) 2016-2019 Rigetti Computing.~2%")
   #-forest-sdk
   (when swank-port
     (enable-debugger)
-    (format-log "Starting Swank on port ~D" swank-port)
+    (format-log :info "Starting Swank on port ~D" swank-port)
     (swank:create-server :port swank-port
                          :dont-close t))
 
@@ -479,7 +479,7 @@ Copyright (c) 2016-2019 Rigetti Computing.~2%")
     (format-log :err "Full density matrix simulation requires --qubits to be specified.")
     (quit-nicely 1))
 
-  (format-log "Selected simulation method: ~A" simulation-method)
+  (format-log :info "Selected simulation method: ~A" simulation-method)
 
   ;; Deprecation of -e/--execute
   (when execute
@@ -505,7 +505,7 @@ Copyright (c) 2016-2019 Rigetti Computing.~2%")
        (asynchronously-indicate-update-availability +QVM-VERSION+ :proxy proxy))
 
      (when execute
-       (format-log "Warning: Ignoring execute option: ~S" execute)
+       (format-log :warning "Ignoring execute option: ~S" execute)
        (setf execute nil))
 
      ;; Handle persistency and shared memory.
@@ -520,10 +520,10 @@ Copyright (c) 2016-2019 Rigetti Computing.~2%")
          (multiple-value-setq (**persistent-wavefunction**
                                **persistent-wavefunction-finalizer**)
            (make-shared-wavefunction *simulation-method* qubits shm-name))
-         (format-log "ATTENTION! Created POSIX shared memory with name: ~A" shm-name)
+         (format-log :info "ATTENTION! Created POSIX shared memory with name: ~A" shm-name)
          (start-shm-info-server shm-name (length **persistent-wavefunction**)))
 
-       (format-log "Created persistent memory for ~D qubits" qubits))
+       (format-log :info "Created persistent memory for ~D qubits" qubits))
      ;; Start the server
      (start-server-app host port))
 
@@ -535,16 +535,16 @@ Copyright (c) 2016-2019 Rigetti Computing.~2%")
      (when shared
        (format-log :warning "Ignoring --shared option in execute mode."))
      (when (eq *simulation-method* 'full-density-matrix)
-       (format-log "Full density matrix simulation not yet supported in batch mode.")
+       (format-log :err "Full density matrix simulation not yet supported in batch mode.")
        (quit-nicely 1))
      (let (qvm program alloc-time exec-time qubits-needed)
        ;; Read the Quil.
        (cond
          ((interactive-stream-p *standard-input*)
-          (format-log "Reading program from interactive terminal. Press Control-D ~
+          (format-log :info "Reading program from interactive terminal. Press Control-D ~
                        when finished."))
          (t
-          (format-log "Reading program.")))
+          (format-log :info "Reading program.")))
        (setf program (safely-read-quil))
 
        ;; Figure out how many qubits we need.
@@ -557,27 +557,27 @@ Copyright (c) 2016-2019 Rigetti Computing.~2%")
          (setf qubits-needed (or qubits really-needed)))
 
        ;; Allocate the QVM.
-       (format-log "Allocating memory for QVM of ~D qubits." qubits-needed)
+       (format-log :info "Allocating memory for QVM of ~D qubits." qubits-needed)
        (with-timing (alloc-time)
          (setf qvm (make-qvm qubits-needed
                              :allocation (funcall **default-allocation**
                                                   (expt 2 qubits-needed)))))
-       (format-log "Allocation completed in ~D ms." alloc-time)
+       (format-log :info "Allocation completed in ~D ms." alloc-time)
 
        ;; Load our program.
-       (format-log "Loading quantum program.")
+       (format-log :info "Loading quantum program.")
        (load-program qvm program :supersede-memory-subsystem t)
 
        ;; Execute it.
-       (format-log "Executing quantum program.")
+       (format-log :info "Executing quantum program.")
        ;; Fresh random state.
        (qvm:with-random-state ((qvm:seeded-random-state nil))
          (with-timing (exec-time)
            (run qvm)))
-       (format-log "Execution completed in ~D ms." exec-time)
+       (format-log :info "Execution completed in ~D ms." exec-time)
 
        ;; Print our answer to stdout.
-       (format-log "Printing classical memory and ~D-qubit state." qubits-needed)
+       (format-log :info "Printing classical memory and ~D-qubit state." qubits-needed)
        (print-classical-memory qvm)
        (unless hide-wavefunction
          (format t "~&Amplitudes:")
@@ -639,7 +639,7 @@ Copyright (c) 2016-2019 Rigetti Computing.~2%")
     #+sbcl
     (sb-sys:interactive-interrupt (c)
       (declare (ignore c))
-      (format-log "Caught Control-C. Quitting.")
+      (format-log :info "Caught Control-C. Quitting.")
       (quit-nicely))
     ;; General errors.
     (error (c)
@@ -650,20 +650,30 @@ Copyright (c) 2016-2019 Rigetti Computing.~2%")
 (defun asdf-entry-point ()
   (%main (list* "qvm-app" (uiop:command-line-arguments))))
 
+(defparameter *max-request-threads* 64
+  "The largest number of requests that the server handles at once.")
+
+(defparameter *max-pending-requests* 128
+  "The largest number of requests, including those being handled, that the server accepts at once. Further requests are refused.")
+
 (defun start-server (host port)
   #+forest-sdk
   (setq tbnl:*log-lisp-backtraces-p* nil
         tbnl:*log-lisp-errors-p* nil)
-  (tbnl:reset-session-secret)
 
   (setq tbnl:*show-lisp-errors-p* *debug*
         tbnl:*show-lisp-backtraces-p* *debug*
         tbnl:*catch-errors-p* (not *debug*))
+  (initialize-memory-budget)
+  (when *memory-budget*
+    (format-log :info "Requests may use ~D MiB of memory at once." (floor *memory-budget* (expt 1024 2))))
   (setq *app* (make-instance
                'vhost
                :address host
                :port port
-               :taskmaster (make-instance 'tbnl:one-thread-per-connection-taskmaster)))
+               :taskmaster (make-instance 'tbnl:one-thread-per-connection-taskmaster
+                                          :max-thread-count *max-request-threads*
+                                          :max-accept-count *max-pending-requests*)))
   (when (null (dispatch-table *app*))
     (push
      (create-prefix/method-dispatcher "/" ':POST 'handle-post-request-and-cleanup)

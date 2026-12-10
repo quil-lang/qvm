@@ -13,9 +13,31 @@
 
 (global-vars:define-global-var **persistent-wavefunction** nil)
 (global-vars:define-global-var **persistent-wavefunction-finalizer** (constantly nil))
+(global-vars:define-global-var **persistent-wavefunction-lock** (bt:make-lock "Persistent wavefunction lock")
+  "A lock that serializes the requests that use the persistent wavefunction.")
+
+(defparameter *max-request-octets* (* 16 1024 1024)
+  "The largest request body, in octets, that the server accepts.")
+
+(defparameter *max-results* (expt 10 8)
+  "The largest number of trials, and of values such as measured bits, that a request may ask for.")
+
+(defparameter *octets-per-request-octet* 120
+  "An estimate of the number of octets of memory needed to parse each octet of a request.")
+
+(defparameter *octets-per-result* 48
+  "An estimate of the number of octets of memory needed for each value, such as a measured bit, that a request returns.")
+
+(defvar *memory-budget* nil
+  "The number of octets of memory that the requests being handled at once may use, or NIL if unlimited.")
+
+(global-vars:define-global-var **memory-reserved** 0
+  "The number of octets of *MEMORY-BUDGET* that requests have reserved.")
+(global-vars:define-global-var **memory-lock** (bt:make-lock "Memory budget lock")
+  "A lock that protects **MEMORY-RESERVED**.")
 
 (defparameter *allocation-descriptions* '(("native" . qvm:lisp-allocation)
-                                          ("foreign" . qvm:c-allocation))
+                                          ("foreign" . request-c-allocation))
   "Association list of allocation descriptions.")
 
 (defvar *allocation-description* 'qvm:lisp-allocation "Default allocation description.")

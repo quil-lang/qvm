@@ -179,7 +179,7 @@
   (round-up-to-next-multiple size (getpagesize)))
 
 (defun make-posix-shared-memory (name size)
-  "Allocate POSIX shared memory, named by NAME whose size is at least SIZE octets. (It will be rounded to the next multiple of a page.)
+  "Allocate POSIX shared memory, named by NAME whose size is at least SIZE octets. (It will be rounded to the next multiple of a page.) Only the user that owns the process can access the memory.
 
 Return a POSIX-SHARED-MEMORY object."
   (check-type name string)
@@ -193,41 +193,48 @@ Return a POSIX-SHARED-MEMORY object."
                              $o-excl
                              ;; And allow for reading/writing.
                              $o-rdwr)
-                       ;; rw-rw-rw-
-                       mode_t #o666)))
+                       ;; rw-------
+                       mode_t #o600))
+         (ptr nil))
     (when (minusp fd)
       (error "Error in shm_open. Got return code ~D: ~A"
              fd
              (%strerror %errno)))
 
-    ;; Extend the mapped memory to a particular length.
-    (let ((status (%ftruncate fd num-bytes)))
-      (unless (zerop status)
-        (error "Error in ftruncate. Got return code ~D" status)))
+    (unwind-protect
+         (progn
+           ;; Extend the mapped memory to a particular length.
+           (let ((status (%ftruncate fd num-bytes)))
+             (unless (zerop status)
+               (error "Error in ftruncate. Got return code ~D: ~A" status (%strerror %errno))))
 
-    ;; Map the memory.
-    (let ((ptr (%mmap (cffi:null-pointer)
-                      num-bytes
-                      (logior $prot-read
-                              $prot-write)
-                      $map-shared
-                      fd
-                      0)))
-      (when (eql (cffi:pointer-address ptr) $map-failed)
-        (error "Error in mmap. Got MAP_FAILED return code"))
-      ;; Close the fd, we don't need it after we've mmapped.
+           ;; Map the memory.
+           (let ((mapped (%mmap (cffi:null-pointer)
+                                num-bytes
+                                (logior $prot-read
+                                        $prot-write)
+                                $map-shared
+                                fd
+                                0)))
+             (when (eql (cffi:pointer-address mapped) $map-failed)
+               (error "Error in mmap. Got MAP_FAILED return code: ~A" (%strerror %errno)))
+             (setf ptr mapped)))
+      ;; We don't need the fd after we've mmapped. If we failed to map
+      ;; the memory, then remove the object we created.
       (%close fd)
+      (unless ptr
+        (shm-unlink name)))
 
-      ;; Package everything up.
-      (let ((shm (%make-shared-memory
-                  :name name
-                  :size num-bytes
-                  :pointer ptr)))
-        ;; Record the object.
-        (setf (gethash name **shared-memories**) shm)
+    ;; Package everything up.
+    (let ((shm (%make-shared-memory
+                :name name
+                :size num-bytes
+                :pointer ptr)))
+      ;; Record the object.
+      (setf (gethash name **shared-memories**) shm)
 
-        ;; Return the shared memory.
-        shm))))
+      ;; Return the shared memory.
+      shm)))
 
 (defun free-posix-shared-memory (shm)
   "Free the memory associated with the POSIX shared memory object SHM."
@@ -250,14 +257,16 @@ Return a POSIX-SHARED-MEMORY object."
 
 (defun deallocate-all-shared-memories ()
   "Deallocate all valid shared memories that we've remembered."
-  (maphash (lambda (k v)
-             (declare (ignore k))
-             (when (and (posix-shared-memory-p v)
-                        (not (cffi:null-pointer-p
-                              (posix-shared-memory-pointer v))))
-               (free-posix-shared-memory v)))
-           **shared-memories**)
-  (clrhash **shared-memories**)
+  ;; Finalizers may be freeing some of these concurrently.
+  (bt:with-lock-held (**finalizer-lock**)
+    (maphash (lambda (k v)
+               (declare (ignore k))
+               (when (and (posix-shared-memory-p v)
+                          (not (cffi:null-pointer-p
+                                (posix-shared-memory-pointer v))))
+                 (free-posix-shared-memory v)))
+             **shared-memories**)
+    (clrhash **shared-memories**))
   nil)
 
 ;; Make ABSOLUTELY SURE that everything gets freed at the end of the

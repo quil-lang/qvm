@@ -330,3 +330,182 @@ I 0")))
                        (first (quil:application-arguments
                                (aref (quil:parsed-program-executable-code quil) 0))))))))
       (setf qvm-app::**persistent-wavefunction** old))))
+
+(defmacro with-test-server ((url &optional (port (gensym "PORT-"))) &body body)
+  "Run a QVM server on the loopback interface while executing BODY, with URL bound to the server's URL, and PORT bound to its port."
+  `(progn
+     ;; Port 0 asks the operating system for a free port.
+     (qvm-app::start-server "127.0.0.1" 0)
+     (unwind-protect
+          (let* ((,port (tbnl:acceptor-port qvm-app::*app*))
+                 (,url (format nil "http://127.0.0.1:~D/" ,port)))
+            (declare (ignorable ,port))
+            ,@body)
+       (qvm-app::stop-server))))
+
+(defun post-request (url plist &key additional-headers)
+  "POST the JSON object with keys and values PLIST to URL. Return the body of the response as a string, and its status code."
+  (post-text url
+             (with-output-to-string (s)
+               (yason:encode (alexandria:plist-hash-table plist :test 'equal) s))
+             :additional-headers additional-headers))
+
+(defun post-text (url text &key additional-headers)
+  "POST TEXT, a string or a vector of octets, to URL as JSON. Return the body of the response as a string, and its status code."
+  (multiple-value-bind (body status)
+      (drakma:http-request url
+                           :method :post
+                           :content text
+                           :content-type "application/json"
+                           :additional-headers additional-headers)
+    (values (if (stringp body) body (map 'string #'code-char body))
+            status)))
+
+(defun raw-request (port &rest lines)
+  "Send the LINES of an HTTP request to the server on PORT, followed by an empty line. Return the status line of the response, or NIL if the server closes the connection without responding."
+  (let ((socket (usocket:socket-connect "127.0.0.1" port :element-type 'character)))
+    (unwind-protect
+         (let ((stream (usocket:socket-stream socket)))
+           (dolist (line (append lines '("")))
+             (format stream "~A~C~C" line #\Return #\Linefeed))
+           (finish-output stream)
+           (and (usocket:wait-for-input socket :timeout 10 :ready-only t)
+                (read-line stream nil nil)))
+      (usocket:socket-close socket))))
+
+(deftest test-server-requests ()
+  "The server validates requests, limits their resources, and reports their errors."
+  (let ((simulation-method qvm-app::*simulation-method*)
+        (time-limit qvm-app::*time-limit*)
+        (memory-budget qvm-app::*memory-budget*)
+        (max-request-octets qvm-app::*max-request-octets*)
+        (logger qvm-app::*logger*)
+        (log (make-string-output-stream))
+        (twenty-qubits (format nil "~{I ~D~^; ~}" (alexandria:iota 20))))
+    (unwind-protect
+         (progn
+           (setf qvm-app::*simulation-method* 'qvm-app::pure-state
+                 qvm-app::*logger* (make-instance 'cl-syslog:rfc5424-logger
+                                                  :app-name "qvm"
+                                                  :facility ':local0
+                                                  :maximum-priority ':debug
+                                                  :log-writer (cl-syslog:stream-log-writer log)))
+           (with-test-server (url port)
+             (flet ((request (&rest plist)
+                      (post-request url plist)))
+               (is (= 200 (nth-value 1 (request "type" "ping"))))
+               ;; Invalid requests are described, and their types aren't
+               ;; interned.
+               (multiple-value-bind (body status) (request "type" "QVM-TEST-UNKNOWN-TYPE")
+                 (is (= 400 status))
+                 (is (hash-table-p (yason:parse body)))
+                 (is (search "Unknown request type" body)))
+               (is (null (find-symbol "QVM-TEST-UNKNOWN-TYPE" :keyword)))
+               (is (= 400 (nth-value 1 (request "type" "wavefunction" "compiled-quil" "H 0" "rng-seed" -1))))
+               (is (= 400 (nth-value 1 (request "type" "wavefunction" "compiled-quil" "H("))))
+               (is (= 400 (nth-value 1 (request "type" "multishot-measure" "compiled-quil" "H 0"
+                                                "qubits" '(0) "trials" (expt 10 9)))))
+               (is (= 400 (nth-value 1 (post-text url (concatenate 'string
+                                                                   (make-string 1000 :initial-element #\[)
+                                                                   (make-string 1000 :initial-element #\]))))))
+               ;; Errors in programs are described.
+               (multiple-value-bind (body status) (request "type" "wavefunction" "compiled-quil" "FOO 0")
+                 (is (= 500 status))
+                 (is (search "FOO" body)))
+               ;; A request is stopped at the time limit, even in the
+               ;; middle of a program.
+               (setf qvm-app::*time-limit* 0.1d0)
+               (multiple-value-bind (body status) (request "type" "wavefunction"
+                                                           "compiled-quil" "LABEL @loop; JUMP @loop")
+                 (is (= 503 status))
+                 (is (search "deadline" body)))
+               (setf qvm-app::*time-limit* nil)
+               (is (= 200 (nth-value 1 (request "type" "ping"))))
+               ;; Requests need memory for their states and results.
+               (setf qvm-app::*memory-budget* (expt 1024 2))
+               (is (= 400 (nth-value 1 (request "type" "wavefunction" "compiled-quil" twenty-qubits))))
+               (is (= 400 (nth-value 1 (request "type" "multishot-measure" "compiled-quil" "H 0"
+                                                "qubits" '(0) "trials" (expt 10 6)))))
+               (setf qvm-app::*memory-budget* (* 64 (expt 1024 2))
+                     qvm-app::**memory-reserved** (* 60 (expt 1024 2)))
+               (is (= 503 (nth-value 1 (request "type" "wavefunction" "compiled-quil" twenty-qubits))))
+               (setf qvm-app::**memory-reserved** 0)
+               (is (= 200 (nth-value 1 (request "type" "wavefunction" "compiled-quil" twenty-qubits))))
+               (is (zerop qvm-app::**memory-reserved**))
+               ;; Request bodies are limited, and they're refused
+               ;; before they're read.
+               (setf qvm-app::*max-request-octets* 10)
+               (is (= 413 (nth-value 1 (request "type" "ping"))))
+               (setf qvm-app::*max-request-octets* max-request-octets)
+               (is (search " 413 " (raw-request port "POST / HTTP/1.1" "Host: localhost"
+                                                "Content-Length: 6000000000")))
+               (is (search " 400 " (raw-request port "POST /%zz HTTP/1.1" "Host: localhost"
+                                                "Content-Length: 6000000000")))
+               (is (search " 404 " (raw-request port "GET /qvm-test HTTP/1.1" "Host: localhost"
+                                                "Content-Length: 6000000000")))
+               (is (search " 411 " (raw-request port "POST / HTTP/1.1" "Host: localhost")))
+               (is (null (raw-request port "POST / HTTP/1.1" "Host: localhost"
+                                      "Transfer-Encoding: chunked" "" "2" "{}" "0")))
+               (is (= 400 (nth-value 1 (post-text url ""))))
+               (is (= 400 (nth-value 1 (post-text url (make-array 2 :element-type '(unsigned-byte 8)
+                                                                    :initial-contents '(255 254))))))
+               ;; Results are streamed.
+               (multiple-value-bind (body status)
+                   (request "type" "multishot"
+                            "compiled-quil" "DECLARE ro BIT; X 0; MEASURE 0 ro"
+                            "addresses" (alexandria:plist-hash-table '("ro" t) :test 'equal)
+                            "trials" 3)
+                 (is (= 200 status))
+                 (is (equalp '((1) (1) (1)) (gethash "ro" (yason:parse body)))))
+               ;; API keys aren't logged.
+               (is (= 200 (nth-value 1 (post-request url '("type" "ping")
+                                                     :additional-headers '(("X-Api-Key" . "QVM-TEST-SECRET-KEY"))))))
+               (let ((log (get-output-stream-string log)))
+                 (is (search "Got ping request" log))
+                 (is (null (search "QVM-TEST-SECRET-KEY" log)))))))
+      (setf qvm-app::*simulation-method* simulation-method
+            qvm-app::*time-limit* time-limit
+            qvm-app::*memory-budget* memory-budget
+            qvm-app::**memory-reserved** 0
+            qvm-app::*max-request-octets* max-request-octets
+            qvm-app::*logger* logger))))
+
+(deftest test-request-foreign-memory ()
+  "Foreign memory allocated for a request is recorded, so that it can be freed after the request."
+  (let ((qvm-app::*request-finalizers* '()))
+    (multiple-value-bind (vector finalizer)
+        (qvm:allocate-vector (make-instance 'qvm-app::request-c-allocation :length 4))
+      (declare (ignore vector))
+      (is (equal (list finalizer) qvm-app::*request-finalizers*))
+      ;; Freeing explicitly, and then again (as by the garbage
+      ;; collector), is safe.
+      (funcall finalizer)
+      (funcall finalizer))))
+
+(deftest test-persistent-wavefunction-requests-are-serialized ()
+  "The server handles requests that use the persistent wavefunction one at a time."
+  (let ((simulation-method qvm-app::*simulation-method*)
+        (persistent-wavefunction qvm-app::**persistent-wavefunction**)
+        (wavefunction (qvm::make-lisp-cflonum-vector 2)))
+    (setf (aref wavefunction 0) #C(1.0d0 0.0d0))
+    (unwind-protect
+         (progn
+           (setf qvm-app::*simulation-method* 'qvm-app::pure-state
+                 qvm-app::**persistent-wavefunction** wavefunction)
+           (with-test-server (url)
+             (let* ((status nil)
+                    (thread nil))
+               (bt:with-lock-held (qvm-app::**persistent-wavefunction-lock**)
+                 (setf thread (bt:make-thread
+                               (lambda ()
+                                 (setf status (nth-value 1 (post-request url '("type" "run-for-effect"
+                                                                               "compiled-quil" "X 0")))))))
+                 ;; The request waits for the persistent wavefunction.
+                 (sleep 0.5)
+                 (is (null status))
+                 (is (= 1 (realpart (aref wavefunction 0)))))
+               (bt:join-thread thread)
+               (is (eql 200 status))
+               (is (= 1 (realpart (aref wavefunction 1)))))))
+      (setf qvm-app::*simulation-method* simulation-method
+            qvm-app::**persistent-wavefunction** persistent-wavefunction))))

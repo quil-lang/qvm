@@ -35,10 +35,26 @@
                   (float (* 100 (/ eliminated (max 1 (length (program qvm))))))))
         (finish-output *trace-output*)))))
 
+(defvar *deadline* nil
+  "The internal real time, as returned by GET-INTERNAL-REAL-TIME, by which a QVM must finish running its program, or NIL if there is no deadline. RUN checks the deadline between instructions, and signals DEADLINE-EXCEEDED once it has passed.")
+
+(define-condition deadline-exceeded (error)
+  ()
+  (:report "The program didn't finish running before its deadline.")
+  (:documentation "An error signaled when a QVM is still running its program after *DEADLINE*."))
+
+(declaim (inline check-deadline))
+(defun check-deadline ()
+  "Signal DEADLINE-EXCEEDED if *DEADLINE* has passed."
+  (let ((deadline *deadline*))
+    (when (and deadline (> (get-internal-real-time) deadline))
+      (error 'deadline-exceeded))))
+
 (defmethod run ((qvm classical-memory-mixin))
   ;; Actually start the execution.
   (setf (pc qvm) 0)
   (loop :until (or (null (pc qvm)) (>= (pc qvm) (loaded-program-length qvm))) :do
+          (check-deadline)
           (setf qvm
 		(transition qvm (current-instruction qvm)))
         :finally (return qvm)))

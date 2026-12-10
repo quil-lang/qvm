@@ -7,14 +7,14 @@
 (defun throw-error-if-over-allocated (num-qubits)
   "Throws an error if the number of qubits requested exceeds the max (defined from command line parameter --qubit-limit)."
   (when (and (integerp *qubit-limit*) (> num-qubits *qubit-limit*))
-    (error "~D qubits were requested, but the QVM ~
-             is limited to ~D qubits." num-qubits *qubit-limit*))
+    (user-input-error "~D qubits were requested, but the QVM ~
+                       is limited to ~D qubits." num-qubits *qubit-limit*))
   (when (and **persistent-wavefunction**
              (> num-qubits (qvm::wavefunction-qubits **persistent-wavefunction**)))
-    (error "~D qubits were requested, but the persistent QVM ~
-            was specified to only have ~D. Consider increasing it."
-           num-qubits
-           (qvm::wavefunction-qubits **persistent-wavefunction**))))
+    (user-input-error "~D qubits were requested, but the persistent QVM ~
+                       was specified to only have ~D. Consider increasing it."
+                      num-qubits
+                      (qvm::wavefunction-qubits **persistent-wavefunction**))))
 
 (defun make-wavefunction (length)
   (cond
@@ -62,7 +62,7 @@
       (need-noisy-qvm
        (when (not (and (null gate-noise)
                        (null measurement-noise)))
-         (error "Cannot simultaneously support Pauli error model and Kraus channels."))
+         (user-input-error "Cannot simultaneously support Pauli error model and Kraus channels."))
 
        (multiple-value-bind (amps fin) (make-wavefunction (expt 2 num-qubits))
          (let* ((state (make-instance 'qvm:pure-state :num-qubits num-qubits
@@ -103,15 +103,15 @@
 
 (defmethod make-appropriate-qvm ((simulation-method (eql 'full-density-matrix)) quil num-qubits gate-noise measurement-noise)
   (when (and (integerp *qubit-limit*) (> num-qubits *qubit-limit*))
-    (error "~D qubits were requested, but the QVM ~
-             is limited to ~D qubits." num-qubits *qubit-limit*))
+    (user-input-error "~D qubits were requested, but the QVM ~
+                       is limited to ~D qubits." num-qubits *qubit-limit*))
   (when (and **persistent-wavefunction**
              (> num-qubits
                 (qvm::full-density-number-of-qubits **persistent-wavefunction**)))
-    (error "~D qubits were requested, but the persistent QVM ~
-            was specified to only have ~D. Consider increasing it."
-           num-qubits
-           (qvm::full-density-number-of-qubits **persistent-wavefunction**)))
+    (user-input-error "~D qubits were requested, but the persistent QVM ~
+                       was specified to only have ~D. Consider increasing it."
+                      num-qubits
+                      (qvm::full-density-number-of-qubits **persistent-wavefunction**)))
   (let* ((kraus-ops (extract-kraus-ops quil))
          (readout-povms (extract-readout-povms quil))
          (pauli-noise-p (or gate-noise measurement-noise))
@@ -120,7 +120,7 @@
     (when (and pauli-noise-p
                (or (plusp (hash-table-count kraus-ops))
                    (plusp (hash-table-count readout-povms))))
-      (error "Cannot simultaneously support Pauli error model and Kraus channels."))
+      (user-input-error "Cannot simultaneously support Pauli error model and Kraus channels."))
 
     ;; EXTRACT-KRAUS-OPS gives us matrices, but DENSITY-QVM is expecting superoperators
     ;; Time to convert
@@ -139,7 +139,9 @@
                      (make-instance 'qvm:density-matrix-state
                                     :num-qubits num-qubits
                                     :elements-vector **persistent-wavefunction**)
-                     (qvm:make-density-matrix-state num-qubits))))
+                     (qvm:make-density-matrix-state num-qubits
+                                                    :allocation (funcall **default-allocation**
+                                                                         (expt 4 num-qubits))))))
       (cond
         (pauli-noise-p
          (let ((gate-noise (or gate-noise '(0.0d0 0.0d0 0.0d0)))
