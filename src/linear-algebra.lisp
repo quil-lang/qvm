@@ -187,18 +187,6 @@ The function will just return NIL, and modify the contents of RESULT."
                   (setf (aref result (+ y u) (+ x v))
                         (* Aij (aref B u v))))))))))))
 
-(declaim (ftype (function ( (function (cflonum) flonum)
-                            quantum-state
-                          )
-                          flonum)
-                psum))
-(defun-inlinable psum (f state)
-  "Compute the sum of F(X) for X in STATE, in parallel. F should be a unary function mapping CFLONUMs to FLONUMs."
-  (declare (type (function (cflonum) flonum) f)
-           (type quantum-state state))
-  (psum-dotimes (i (length state))
-    (funcall f (aref state i))))
-
 ;;; Superoperators 
 
 ;;; Ordinary gates, as well as user-specified "Kraus operators" in
@@ -315,6 +303,65 @@ If a parameter or a matrix has changed, call BUILD on fresh native copies."
                    (dotimes (v d)
                      (incf (aref result (+ (* i d) u) (+ (* j d) v))
                            (* kij (conjugate (aref k u v)))))))))))))))
+
+(defstruct trajectory-action
+  "Kraus operators and either their branch effects or their fixed probabilities and normalized unitaries."
+  operators effects unitaries cdf)
+
+(defun kraus-effect (k)
+  "Compute K†K in the precision used by the state vector."
+  (declare (type quantum-operator k) #.*optimize-dangerously-fast*)
+  (let* ((d (array-dimension k 0))
+         (effect (make-matrix d)))
+    (dotimes (i d effect)
+      (dotimes (j (1+ i))
+        (let ((sum (cflonum 0)))
+          (dotimes (r d)
+            (incf sum (* (conjugate (aref k r i)) (aref k r j))))
+          (setf (aref effect i j) sum
+                (aref effect j i) (conjugate sum)))))))
+
+(defun scalar-effect-weight (effect)
+  "If EFFECT is a scalar times the identity, up to roundoff, return its weight."
+  (declare (type quantum-operator effect))
+  (let* ((d (array-dimension effect 0))
+         (p (realpart (aref effect 0 0)))
+         (epsilon (* 8 d double-float-epsilon p)))
+    ;; Compare relative to the branch's own weight: a rare projector isn't
+    ;; a scaled unitary merely because all its entries are small.
+    (and (not (minusp p))
+         (loop :for i :below d
+               :always (loop :for j :below d
+                             :always (<= (abs (- (aref effect i j) (if (= i j) p 0)))
+                                         epsilon)))
+         p)))
+
+(defun normalized-kraus-operator (op p)
+  "Return OP scaled by the reciprocal square root of its branch probability P."
+  (declare (type quantum-operator op) (type flonum p))
+  (if (= 1 p) op
+      (let ((scaled (make-matrix (array-dimension op 0)))
+            (scale (/ (sqrt p))))
+        (dotimes (i (array-total-size op) scaled)
+          (setf (row-major-aref scaled i) (* scale (row-major-aref op i)))))))
+
+(defun prepare-trajectory-action (operators)
+  "Precompute the matrices used to select a Kraus branch. When branch weights are state-independent, also prepare their cumulative probabilities and unitaries."
+  (when (endp operators) (error "A trajectory needs at least one Kraus operator."))
+  (let* ((ops (coerce operators 'simple-vector))
+         (effects (map 'simple-vector #'kraus-effect ops))
+         (weights (map 'list #'scalar-effect-weight effects)))
+    (cond
+      ((and (every #'numberp weights) (some #'plusp weights))
+       (let ((cdf (make-array (length ops) :element-type 'flonum))
+             (sum 0d0))
+         (loop :for p :in weights :for i :from 0 :do (setf (aref cdf i) (incf sum p)))
+         (make-trajectory-action
+          :operators ops :cdf cdf
+          :unitaries (map 'simple-vector (lambda (op p)
+                                          (if (zerop p) op (normalized-kraus-operator op p)))
+                          ops weights))))
+      (t (make-trajectory-action :operators ops :effects effects)))))
 
 (defgeneric conjugate-entrywise (gate)
   (:documentation "Construct a new gate from GATE with corresponding matrix entries conjugated.")

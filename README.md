@@ -112,6 +112,10 @@ that both states would each come up with probability 0.5.
 #(54 46)
 ```
 
+For noisy gates, a pure-state QVM samples one Kraus branch per gate;
+a density-matrix QVM evolves the whole mixture. A seed can reproduce a
+trajectory, but individual samples need not agree across QVM versions.
+
 ### Examples
 
 The QVM comes with some example code to illustrate usage of the

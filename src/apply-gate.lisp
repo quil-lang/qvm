@@ -13,31 +13,131 @@
 ;;; the compiler.
 (precompile-apply-matrix-operator-functions)
 
-(defun %evolve-pure-state-stochastically (kraus-map state qubits)
-  " Uniformly at random select one of the kraus operators in KRAUS-MAP to apply for the PURE-STATE STATE. Randomly select one of the Kraus operators by inverse transform sampling (cf [1]): We divide the unit interval [0,1] into n bins where the j-th bin size equals the probability p_j with which the j-th Kraus operator k_j should be applied. We know that the Kraus operators are normalized such that p_j = <psi|k_j^H k_j |psi> where x^H denotes hermitian conjugation of x and can therefore perform this sampling lazily: 
-First generate a uniformly sampled random number r in [0,1]. Next, find j such that
-  
-         sum_{k=1}^{j-1} p_k < r <= sum_{k=1}^{j} p_k
-  
- This is possible by evaluating only all p_k for k<=j. Then pick this j as the choice of Kraus operator to apply.
- [1]: https://en.wikipedia.org/wiki/Inverse_transform_sampling"
-  (check-type state pure-state)
-  (let* ((r (random 1.0d0))
-         (summed 0.0d0))
-    (loop :for kraus-thing :in kraus-map
-          :for kj := (adt:match superoperator kraus-thing
-                                ((single-kraus U) U)
-                                (_ (error "The elements of KRAUS-MAP must be SINGLE-KRAUS.")))
-          :do
-             (replace (%trial-amplitudes state) (state-elements state))
-             (apply-matrix-operator (magicl-matrix-to-quantum-operator (quil:gate-matrix kj))
-                                    (%trial-amplitudes state)
-                                    (apply #'nat-tuple qubits))
-             (incf summed (psum #'probability (%trial-amplitudes state)))
-          :until (>= summed r))
-    (rotatef (state-elements state) (%trial-amplitudes state))
-    (normalize-wavefunction (state-elements state))))
+(defun reduced-density-matrix (psi qubits d)
+  "Trace out the complement of the validated tuple QUBITS in PSI."
+  (declare (type quantum-state psi) (type nat-tuple qubits)
+           (type alexandria:positive-fixnum d) #.*optimize-dangerously-fast*)
+  (let* ((blocks (floor (length psi) d))
+         (offsets (make-array d :element-type 'amplitude-address))
+         (ordered (sort (copy-seq qubits) #'<))
+         (mask (set-qubit-components-of-amplitude-address 0 (1- d) qubits)))
+    (dotimes (j d)
+      (setf (aref offsets j) (set-qubit-components-of-amplitude-address 0 j qubits)))
+    (labels ((partial (start end)
+               (declare (type alexandria:non-negative-fixnum start end))
+               (let ((rho (make-matrix d))
+                     (column (make-lisp-cflonum-vector d))
+                     (base start))
+                 (declare (type amplitude-address base))
+                 (do-nat-tuple (q ordered) (setf base (inject-bit base q)))
+                 (loop :repeat (- end start)
+                       :do (dotimes (j d)
+                             (setf (aref column j) (aref psi (logior base (aref offsets j)))))
+                           (dotimes (i d)
+                             (let ((a (aref column i)))
+                               (dotimes (j (1+ i))
+                                 (incf (aref rho i j) (* a (conjugate (aref column j)))))))
+                           ;; Increment the spectator bits, skipping QUBITS.
+                           (setf base (logandc2 (1+ (logior base mask)) mask)))
+                 rho))
+             (add-into (a b)
+               (declare (type quantum-operator a b))
+               (dotimes (i (array-total-size a) a)
+                 (incf (row-major-aref a i) (row-major-aref b i)))))
+      (let ((rho (cond
+                   ((< (length psi) (ash 1 *qubits-required-for-parallelization*))
+                    (partial 0 blocks))
+                   (t
+                    (reduce #'add-into (call-on-ranges-in-parallel
+                                        #'partial (subdivide blocks (lparallel:kernel-worker-count))))))))
+        (declare (type quantum-operator rho))
+        (dotimes (i d rho)
+          (dotimes (j i) (setf (aref rho j i) (conjugate (aref rho i j)))))))))
 
+(defun reduced-kraus-weight (effect rho state-size)
+  "Compute Tr(EFFECT RHO). A false second value means roundoff can dominate the result."
+  (declare (type quantum-operator effect rho) (type alexandria:positive-fixnum state-size)
+           #.*optimize-dangerously-fast*)
+  (let ((weight 0d0)
+        (bound 0d0)
+        (d (array-dimension rho 0)))
+    (dotimes (i d)
+      (dotimes (j d)
+        (let* ((e (aref effect j i))
+               (r (aref rho i j))
+               (re (* (realpart e) (realpart r)))
+               (im (* (imagpart e) (imagpart r))))
+          (incf weight (- re im))
+          (incf bound (+ (abs re) (abs im))))))
+    ;; RHO itself accumulated STATE-SIZE/D outer products, so allow for
+    ;; cancellation there as well as in this final trace.
+    (values weight (or (zerop bound)
+                       (> weight (* 8 double-float-epsilon (+ (* d d) (floor state-size d)) bound))))))
+
+(defun direct-kraus-weight (op state qubits)
+  "Measure the squared norm of OP applied to a scratch copy of STATE on QUBITS. Use this for very wide channels and when cancellation makes the reduced-state probability unreliable."
+  (let* ((psi (state-elements state))
+         (trial (if (= (length psi) (length (%trial-amplitudes state)))
+                    (%trial-amplitudes state)
+                    (setf (%trial-amplitudes state) (make-lisp-cflonum-vector (length psi))))))
+    (copy-wavefunction psi trial)
+    (apply-matrix-operator op trial qubits)
+    (psum #'probability trial)))
+
+(defun apply-trajectory-action (action state qubits &optional single)
+  "Sample and apply one branch of ACTION to STATE on QUBITS. SINGLE denotes a bare Kraus operator, which consumes no random draw."
+  (let* ((psi (state-elements state))
+         (qs (apply #'nat-tuple qubits))
+         (ops (trajectory-action-operators action))
+         (fixed (trajectory-action-cdf action)))
+    (declare (type simple-vector ops) (type quantum-state psi))
+    (cond
+      (fixed
+       (apply-matrix-operator (svref (trajectory-action-unitaries action)
+                                     (if single 0 (sample-cumulative-distribution fixed)))
+                              psi qs))
+      (single
+       ;; Conditional evolution under a single nonunitary operator.
+       (prog1 (apply-matrix-operator (svref ops 0) psi qs)
+         (normalize-wavefunction psi)))
+      (t
+       (loop :for op :across ops :do (check-matrix-operator-arguments op psi qs))
+       (let* ((d (array-dimension (svref ops 0) 0))
+              (rho (and (<= d 64) (reduced-density-matrix psi qs d)))
+              (weights (make-array (length ops) :element-type 'flonum))
+              (cdf (make-array (length ops) :element-type 'flonum))
+              (sum 0d0))
+         (loop :for op :across ops :for effect :across (trajectory-action-effects action)
+               :for i :from 0
+               :do (multiple-value-bind (p reliable)
+                       (when rho (reduced-kraus-weight effect rho (length psi)))
+                     (let ((weight (if reliable p (direct-kraus-weight op state qs))))
+                       (setf (aref weights i) weight
+                             (aref cdf i) (incf sum weight)))))
+         (unless (plusp sum) (error "No Kraus branch has nonzero probability."))
+         (let* ((j (sample-cumulative-distribution cdf))
+                (op (svref ops j))
+                (p (aref weights j)))
+           (cond
+             ;; For a wide gate the operator can dwarf the state. Apply the
+             ;; cached matrix and rescale the smaller vector by its known norm.
+             ((and (null rho) (> (array-total-size op) (length psi)))
+              (apply-matrix-operator op psi qs)
+              (normalize-wavefunction psi :length (sqrt p)))
+             (t (apply-matrix-operator (normalized-kraus-operator op p) psi qs)))))))))
+
+(defun %evolve-pure-state-stochastically (kraus-map state qubits)
+  "Prepare KRAUS-MAP for trajectory sampling and apply its selected branch to STATE."
+  (let* ((single (typep kraus-map 'quil:gate))
+         (matrices (cond
+                     (single (list (quil:gate-matrix kraus-map)))
+                     (t (loop :for k :in kraus-map
+                              :collect (adt:match superoperator k
+                                         ((single-kraus u) (quil:gate-matrix u))
+                                         (_ (error "The elements of KRAUS-MAP must be SINGLE-KRAUS."))))))))
+    (apply-trajectory-action
+     (cached-kraus-data (state-kraus-cache state) kraus-map matrices #'prepare-trajectory-action)
+     state qubits single)))
 
 (defun apply-factored-density-action (factors state qubits ghost-qubits)
   "Apply each Kraus pair in FACTORS to the columns and rows of STATE and sum the results. A single pair acts in place without workspace."
@@ -130,8 +230,7 @@ First generate a uniformly sampled random number r in [0,1]. Next, find j such t
                                                    state
                                                    qubits))
                ((single-kraus kraus-operator)
-                (prog1 (apply-gate-to-state kraus-operator state qubits)  
-                  (normalize-wavefunction (state-elements state))))))
+                (%evolve-pure-state-stochastically kraus-operator state qubits))))
   
   (:method ((gate superoperator) (state density-matrix-state) qubits &rest parameters)
     (adt:match superoperator gate
