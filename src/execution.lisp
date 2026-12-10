@@ -11,6 +11,13 @@
   (count-if (lambda (x) (typep x 'quil:no-operation)) code))
 
 (defmethod run :before ((qvm pure-state-qvm))
+  ;; A program compiled before superoperators were defined would
+  ;; silently ignore them.
+  (when (and (program-compiled-p qvm)
+             (plusp (hash-table-count (superoperator-definitions qvm))))
+    (error "The program loaded into ~A was compiled before superoperators ~
+            were defined, so it can't apply them. Load the program again."
+           qvm))
   ;; Compile the program before running it.
   (when *compile-before-running*
     (when *transition-verbose*

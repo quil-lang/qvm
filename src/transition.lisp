@@ -73,16 +73,21 @@ Return just the resulting (possibly modified) QVM after executing INSTR. (Histor
   (incf (pc qvm))
   qvm)
 
-(defmethod transition ((qvm pure-state-qvm) (instr quil:reset-qubit))
-  ;; We have to be careful here. We can't just project out this qubit,
-  ;; because that isn't ever something that could happen in real
-  ;; life. Instead, we have to do a MEASURE+X gate
-  ;; non-deterministically, which is one example of a physically
-  ;; realizable process.
-  (let ((q (quil:qubit-index (quil:reset-qubit-target instr))))
-    ;; Do the measurement: MEASURE q
+(defmethod transition ((qvm base-qvm) (instr quil:reset-qubit))
+  (reset-qubit-of-state qvm (state qvm) (quil:qubit-index (quil:reset-qubit-target instr)))
+  (incf (pc qvm))
+  qvm)
+
+(defgeneric reset-qubit-of-state (qvm state qubit)
+  (:documentation "Reset QUBIT of the STATE of the QVM to |0>, leaving the other qubits alone.")
+  (:method (qvm (state pure-state) qubit)
+    ;; We have to be careful here. We can't just project out this
+    ;; qubit, because that isn't ever something that could happen in
+    ;; real life. Instead, we have to do a MEASURE+X gate
+    ;; non-deterministically, which is one example of a physically
+    ;; realizable process.
     (multiple-value-bind (measured-qvm measured-bit)
-        (measure qvm q)
+        (measure qvm qubit)
       ;; Conditionally do an X.
       (when (= 1 measured-bit)
         (apply-gate-to-state (load-time-value
@@ -90,9 +95,26 @@ Return just the resulting (possibly modified) QVM after executing INSTR. (Histor
                                (quil:lookup-standard-gate "X"))
                               t)
                              (state measured-qvm)
-                             (list q)))
-      (setf (pc qvm) (1+ (pc measured-qvm)))
-      qvm)))
+                             (list qubit)))))
+  (:method (qvm (state density-matrix-state) qubit)
+    ;; A density matrix can represent the whole outcome of the reset,
+    ;; namely the channel with Kraus operators |0><0| and |0><1|.
+    (declare (ignore qvm))
+    (apply-gate-to-state (load-time-value
+                          (kraus-list
+                           (list (single-kraus
+                                  (make-instance 'quil:simple-gate
+                                                 :name "RESET-0"
+                                                 :matrix (magicl:from-list '(1 0 0 0) '(2 2)
+                                                                           :type '(complex double-float))))
+                                 (single-kraus
+                                  (make-instance 'quil:simple-gate
+                                                 :name "RESET-1"
+                                                 :matrix (magicl:from-list '(0 1 0 0) '(2 2)
+                                                                           :type '(complex double-float))))))
+                          t)
+                         state
+                         (list qubit))))
 
 
 ;;;;;;;;;;;;;;;;;;;; JUMP, JUMP-WHEN, JUMP-UNLESS ;;;;;;;;;;;;;;;;;;;;
@@ -158,13 +180,16 @@ the specified QVM."
   ;; SUPEROPERATOR-DEFINITIONS associated with the INSTR, or a QUIL
   ;; gate.
   (let* ((gate   (pull-teeth-to-get-a-gate instr)) 
-         (gate-name (quil:application-operator-root-name instr))
          (params (mapcar #'(lambda (p) (force-parameter p qvm))
                          (quil:application-parameters instr)))
          (qubits (mapcar #'quil:qubit-index (quil:application-arguments instr)))
          ;; If there are SUPEROPERATOR-DEFINITIONS for INSTR, apply
-         ;; those, else, apply the GATE.
-         (operator (or (gethash (list gate-name qubits) (superoperator-definitions qvm))
+         ;; those, else, apply the GATE. Superoperators are defined
+         ;; for named gates, so they don't apply to gates with
+         ;; modifiers like DAGGER.
+         (operator (or (and (quil:plain-operator-p (quil:application-operator instr))
+                            (gethash (list (quil:application-operator-root-name instr) qubits)
+                                     (superoperator-definitions qvm)))
                        gate)))
     ;; Do some error checking.
     (let ((given-qubits (length qubits))

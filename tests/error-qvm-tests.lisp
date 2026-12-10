@@ -200,3 +200,16 @@ CLAUSES is a sequence of clauses, each of the form ( SETF-FORM . INSTRUCTIONS ),
   ;; run an error-free measurement
   ((setf (qvm.error::fowler-qvm-noise-probability qvm) 0d0)
    (build-measure 0 0)))
+
+(deftest test-fowler-pure-state-qvm-noise ()
+  "Noise on the pure-state Fowler QVM applies Pauli errors to the qubit of the gate."
+  (let ((qvm (make-instance 'qvm.error::fowler-pure-state-qvm
+                            :number-of-qubits 2
+                            :noise-probability 1
+                            :noise-class #b00001)))
+    (load-program qvm (quil:parse-quil "I 1"))
+    (run qvm)
+    ;; Qubit 0 is left alone.
+    (is (double-float= 0 (+ (qvm:probability (aref (qvm::amplitudes qvm) 1))
+                            (qvm:probability (aref (qvm::amplitudes qvm) 3)))
+                       1d-14))))

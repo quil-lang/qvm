@@ -114,8 +114,13 @@
            (qvm::full-density-number-of-qubits **persistent-wavefunction**)))
   (let* ((kraus-ops (extract-kraus-ops quil))
          (readout-povms (extract-readout-povms quil))
+         (pauli-noise-p (or gate-noise measurement-noise))
          (classical-memory-model (qvm::memory-descriptors-to-qvm-memory-model
                                   (quil:parsed-program-memory-definitions quil))))
+    (when (and pauli-noise-p
+               (or (plusp (hash-table-count kraus-ops))
+                   (plusp (hash-table-count readout-povms))))
+      (error "Cannot simultaneously support Pauli error model and Kraus channels."))
 
     ;; EXTRACT-KRAUS-OPS gives us matrices, but DENSITY-QVM is expecting superoperators
     ;; Time to convert
@@ -125,21 +130,37 @@
 
     (let ((memory (make-instance 'qvm:classical-memory-subsystem
                                  :classical-memory-model
-                                 classical-memory-model)))
-      (if **persistent-wavefunction**
-          (make-instance 'qvm:density-qvm
-                         ;; if the persistent wf is allocated, we need to use the whole thing
-                         :number-of-qubits (qvm::full-density-number-of-qubits **persistent-wavefunction**)
-                         :noisy-gate-definitions kraus-ops
-                         :readout-povms readout-povms
-                         :classical-memory-subsystem memory
-                         :state (make-instance 'qvm:density-matrix-state 
-                                               :num-qubits num-qubits
-                                               :elements-vector **persistent-wavefunction**))
-          (qvm::make-density-qvm num-qubits
-                                 :noisy-gate-definitions kraus-ops
-                                 :readout-povms readout-povms
-                                 :classical-memory-subsystem memory)))))
+                                 classical-memory-model))
+          (number-of-qubits (if **persistent-wavefunction**
+                                ;; if the persistent wf is allocated, we need to use the whole thing
+                                (qvm::full-density-number-of-qubits **persistent-wavefunction**)
+                                num-qubits))
+          (state (if **persistent-wavefunction**
+                     (make-instance 'qvm:density-matrix-state
+                                    :num-qubits num-qubits
+                                    :elements-vector **persistent-wavefunction**)
+                     (qvm:make-density-matrix-state num-qubits))))
+      (cond
+        (pauli-noise-p
+         (let ((gate-noise (or gate-noise '(0.0d0 0.0d0 0.0d0)))
+               (measurement-noise (or measurement-noise '(0.0d0 0.0d0 0.0d0))))
+           (make-instance 'qvm:depolarizing-density-qvm
+                          :number-of-qubits number-of-qubits
+                          :classical-memory-subsystem memory
+                          :state state
+                          :x (elt gate-noise 0)
+                          :y (elt gate-noise 1)
+                          :z (elt gate-noise 2)
+                          :measure-x (elt measurement-noise 0)
+                          :measure-y (elt measurement-noise 1)
+                          :measure-z (elt measurement-noise 2))))
+        (t
+         (make-instance 'qvm:density-qvm
+                        :number-of-qubits number-of-qubits
+                        :noisy-gate-definitions kraus-ops
+                        :readout-povms readout-povms
+                        :classical-memory-subsystem memory
+                        :state state))))))
 
 
 

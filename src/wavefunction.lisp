@@ -305,11 +305,31 @@ up to amplitude ordering."
   ;; Return the wavefunction.
   wavefunction)
 
+(defun check-matrix-operator-arguments (matrix wavefunction qubits)
+  "Signal an error unless the operator MATRIX acts on exactly as many qubits as there are in the nat tuple QUBITS, and QUBITS are distinct qubits of WAVEFUNCTION."
+  (declare (type quantum-operator matrix)
+           (type quantum-state wavefunction)
+           (type nat-tuple qubits))
+  (let ((k (nat-tuple-cardinality qubits))
+        ;; Unlike WAVEFUNCTION-QUBITS, this is zero for a single
+        ;; amplitude.
+        (num-qubits (1- (integer-length (length wavefunction)))))
+    (unless (= (expt 2 k) (array-dimension matrix 0) (array-dimension matrix 1))
+      (error "Can't apply a ~Dx~D operator to the ~D qubit~:P ~A."
+             (array-dimension matrix 0) (array-dimension matrix 1) k (reverse (coerce qubits 'list))))
+    (loop :for i :below k
+          :for q := (aref qubits i)
+          :unless (< q num-qubits)
+            :do (error "Can't apply an operator to qubit ~D of a ~D-qubit wavefunction." q num-qubits)
+          :when (find q qubits :start (1+ i))
+            :do (error "Can't apply an operator to qubit ~D more than once." q))))
+
 (defun-inlinable apply-matrix-operator (matrix wavefunction qubits)
   "Apply the matrix operator OPERATOR to the amplitudes of WAVEFUNCTION specified by the qubits QUBITS."
   (declare (type quantum-state wavefunction)
            (type quantum-operator matrix)
            (inline apply-operator))
+  (check-matrix-operator-arguments matrix wavefunction qubits)
   (let* ((n (length wavefunction))
          (k (nat-tuple-cardinality qubits))
          (use-kernel? (<= n (expt 2 (qubit-limit-for-using-serial-kernels))))

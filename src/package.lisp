@@ -160,6 +160,7 @@
   ;; depolarizing-noise.lisp
   (:export
    #:depolarizing-qvm                   ; CLASS
+   #:depolarizing-density-qvm           ; CLASS
    )
 
   ;; noisy-qvm.lisp

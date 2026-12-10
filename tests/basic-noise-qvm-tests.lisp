@@ -80,15 +80,14 @@
     (is (= 2 (qvm::elapsed-time basic-noise-qvm)))))
 
 (deftest test-tphi-calc ()
-  ;; Test that T-PHI is properly calculated.
-  (let* ((t1 12)
-         (t2 16)
-         (tphi (qvm::tphi t1 t2)))
-    (is (= 9.6d0 tphi)))
+  ;; Test that T-PHI is properly calculated from 1/T2 = 1/(2*T1) + 1/T-PHI.
+  (is (= 48 (qvm::tphi 12 16)))
+  (is (double-float= 24 (qvm::tphi 6 8) 1d-14))
+  ;; There's no pure dephasing at the upper bound T2 = 2 * T1.
+  (is (null (qvm::tphi 10 20)))
   (signals error (qvm::tphi 0 1))
   (signals error (qvm::tphi 0 0))
-  (signals error (qvm::tphi 10 30))     ; T2 has to be < 2 * T1
-  (signals error (qvm::tphi 10 20))
+  (signals error (qvm::tphi 10 30))     ; T2 must be <= 2 * T1
   (signals error (qvm::tphi -3 -4)))
 
 (deftest test-kraus-kron ()
@@ -188,14 +187,15 @@
   (let* ((gate-time (+ 1 (random 3))) ; gate-time between 1 and 4
          (t1 (+ gate-time (random 6))) ; random t1 > gate-time
          (kraus (qvm::damping-kraus-map t1 gate-time))
-         (k0 (magicl:from-list (list 0 0 (sqrt (- 1 (exp (/ (- gate-time) t1)))) 0)
+         (prob (- 1 (exp (/ (- gate-time) (float t1 1d0)))))
+         (k0 (magicl:from-list (list 0 0 (sqrt prob) 0)
                                '(2 2)
                                :type '(complex double-float)
                                :input-layout :column-major))
-         (k1 (magicl:from-list (list 1 0 0 (sqrt (- 1 (- 1 (exp (/ (- gate-time) t1))))))
+         (k1 (magicl:from-list (list 1 0 0 (sqrt (- 1 prob)))
                                '(2 2)
                                :type '(complex double-float)
-                               :input-layout :column-majorq)))
+                               :input-layout :column-major)))
     (is (cl-quil::matrix-equality (nth 0 kraus) k0))
     (is (cl-quil::matrix-equality (nth 1 kraus) k1))))
 
@@ -208,9 +208,14 @@
          (t2 8)
          (dephasing-map-from-tphi (qvm::dephasing-kraus-map tphi elapsed-time))
          (dephasing-map-from-t1-t2 (qvm::dephasing-kraus-map (qvm::tphi t1 t2) 
-                                                             elapsed-time)))
+                                                             elapsed-time))
+         (dephasing-map-from-t2 (qvm::dephasing-kraus-map t2 elapsed-time)))
     (is (every #'cl-quil::matrix-equality dephasing-map-from-tphi (qvm::calculate-dephasing-map tphi t1 t2 elapsed-time)))
-    (is (every #'cl-quil::matrix-equality dephasing-map-from-t1-t2 (qvm::calculate-dephasing-map nil t1 t2 elapsed-time))))
+    (is (every #'cl-quil::matrix-equality dephasing-map-from-t1-t2 (qvm::calculate-dephasing-map nil t1 t2 elapsed-time)))
+    ;; Without relaxation, all of the dephasing is pure dephasing.
+    (is (every #'cl-quil::matrix-equality dephasing-map-from-t2 (qvm::calculate-dephasing-map nil nil t2 elapsed-time)))
+    (is (null (qvm::calculate-dephasing-map nil t1 nil elapsed-time)))
+    (is (null (qvm::calculate-dephasing-map nil t1 (* 2 t1) elapsed-time))))
   (let ((elapsed-time 1)
         (t1 10)
         (t2 30))
@@ -222,17 +227,22 @@
          (tphi (+ gate-time (random 5))) ; tphi > gate-time
          (kraus (qvm::dephasing-kraus-map tphi gate-time))
          (prob (- 1 (exp (/ (- gate-time)
-                            tphi))))
+                            (float tphi 1d0)))))
          (k0 (magicl:scale (quil:gate-matrix
                             (quil:gate-definition-to-gate
                              (quil:lookup-standard-gate "I")))
-                           (sqrt (/ prob 2))))
+                           (sqrt (- 1 (/ prob 2)))))
          (k1 (magicl:scale (quil:gate-matrix
                             (quil:gate-definition-to-gate
                              (quil:lookup-standard-gate "Z")))
-                           (sqrt (- 1 (/ prob 2))))))
+                           (sqrt (/ prob 2)))))
     (is (cl-quil::matrix-equality (nth 0 kraus) k0))
-    (is (cl-quil::matrix-equality (nth 1 kraus) k1))))
+    (is (cl-quil::matrix-equality (nth 1 kraus) k1)))
+  ;; No time, no dephasing.
+  (is (every #'cl-quil::matrix-equality
+             (qvm::dephasing-kraus-map 3 0)
+             (list (magicl:eye 2 :type '(complex double-float))
+                   (magicl:zeros '(2 2) :type '(complex double-float))))))
 
 (deftest test-depolarizing-kraus-map ()
   ;; Test that the depolarizing map is properly constructed.
@@ -258,3 +268,91 @@
     (is (cl-quil::matrix-equality (nth 1 kraus) k1))
     (is (cl-quil::matrix-equality (nth 2 kraus) k2))
     (is (cl-quil::matrix-equality (nth 3 kraus) k3))))
+
+;;; Analytic checks of the noise channels. Density matrices make the
+;;; results exact.
+
+(defun make-basic-noise-density-qvm (num-qubits)
+  (make-instance 'qvm:basic-noise-qvm :number-of-qubits num-qubits
+                                      :state (qvm:make-density-matrix-state num-qubits)
+                                      :avg-gate-time 1))
+
+(defun run-on-basic-noise-qvm (qvm program)
+  "Run the Quil string PROGRAM on the QVM from the zero state and return its density matrix."
+  (load-program qvm (quil:parse-quil program) :supersede-memory-subsystem t)
+  (qvm::reset-quantum-state qvm)
+  (run qvm)
+  (qvm::matrix-view (qvm::state qvm)))
+
+(deftest test-basic-noise-qvm-damping-per-gate ()
+  ;; Each gate lasts one gate time, so a qubit relaxes for ten gate
+  ;; times over ten gates.
+  (let ((qvm (make-basic-noise-density-qvm 1)))
+    (setf (qvm::qubit-t1 qvm 0) 10)
+    (let ((rho (run-on-basic-noise-qvm qvm "X 0; I 0; I 0; I 0; I 0; I 0; I 0; I 0; I 0; I 0")))
+      (is (double-float= (exp -1d0) (realpart (aref rho 1 1)) 1d-12))
+      (is (double-float= (- 1 (exp -1d0)) (realpart (aref rho 0 0)) 1d-12)))))
+
+(deftest test-basic-noise-qvm-coherence-decay ()
+  ;; Coherences decay at the rate 1/T2 and the excited state
+  ;; population at the rate 1/T1.
+  (let ((qvm (make-basic-noise-density-qvm 1)))
+    (setf (qvm::qubit-t1 qvm 0) 10
+          (qvm::qubit-t2 qvm 0) 15)
+    ;; Prepare |+> and idle, for a total of five gate times.
+    (let ((rho (run-on-basic-noise-qvm qvm "H 0; I 0; I 0; I 0; I 0")))
+      (is (double-float= (* 1/2 (exp (/ -5d0 15))) (realpart (aref rho 0 1)) 1d-12))
+      (is (absolute-float= 0 (imagpart (aref rho 0 1)) 1d-14))
+      (is (double-float= (* 1/2 (exp (/ -5d0 10))) (realpart (aref rho 1 1)) 1d-12)))))
+
+(deftest test-basic-noise-qvm-pure-dephasing ()
+  ;; With a long dephasing time, H H is nearly the identity.
+  (let ((qvm (make-basic-noise-density-qvm 1)))
+    (setf (qvm::qubit-tphi qvm 0) 1000)
+    (let ((rho (run-on-basic-noise-qvm qvm "H 0; H 0")))
+      (is (double-float= (* 1/2 (- 1 (exp -1d-3))) (realpart (aref rho 1 1)) 1d-10)))))
+
+(deftest test-basic-noise-qvm-partially-calibrated-gate ()
+  ;; A qubit without noise parameters doesn't decay, even when it
+  ;; takes part in a gate with one that does.
+  (dolist (program '("X 0; X 1; CZ 0 1" "X 0; X 1; CZ 1 0"))
+    (let ((qvm (make-basic-noise-density-qvm 2)))
+      (setf (qvm::qubit-t1 qvm 1) 10)
+      (let* ((rho (run-on-basic-noise-qvm qvm program))
+             (p (loop :for i :below 4 :collect (realpart (aref rho i i)))))
+        ;; Qubit 0 stays excited, and qubit 1 relaxes during X 1 and
+        ;; CZ.
+        (is (double-float= 1 (reduce #'+ p) 1d-12))
+        (is (absolute-float= 0 (+ (nth 0 p) (nth 2 p)) 1d-12))
+        (is (double-float= (exp -0.2d0) (nth 3 p) 1d-12))
+        (is (double-float= (- 1 (exp -0.2d0)) (nth 1 p) 1d-12))))))
+
+(deftest test-basic-noise-qvm-depolarization-and-readout-bounds ()
+  (is (qvm::check-kraus-ops (qvm::depolarizing-kraus-map 0)))
+  (is (qvm::check-kraus-ops (qvm::depolarizing-kraus-map 1)))
+  (signals error (qvm::depolarizing-kraus-map 1.5))
+  (let ((qvm (make-basic-noise-density-qvm 1)))
+    ;; Depolarizing |1> with probability 0.4 leaves it excited with
+    ;; probability 0.8.
+    (setf (qvm::qubit-depolarization qvm 0) 0.4d0)
+    (is (double-float= 0.8d0 (realpart (aref (run-on-basic-noise-qvm qvm "X 0") 1 1)) 1d-12))
+    ;; A probability of zero removes the noise.
+    (setf (qvm::qubit-depolarization qvm 0) 0)
+    (is (null (gethash 0 (qvm::depolarization-ops qvm))))
+    (is (double-float= 1 (realpart (aref (run-on-basic-noise-qvm qvm "X 0") 1 1)) 1d-12)))
+  ;; Readout fidelities must be probabilities.
+  (let ((qvm (make-basic-noise-density-qvm 1)))
+    (signals error (setf (qvm::qubit-fro qvm 0) 1.5))
+    (setf (qvm::qubit-fro qvm 0) 1)
+    (is (equal '(1d0 0d0 0d0 1d0) (gethash 0 (qvm::readout-povms qvm))))))
+
+(deftest test-basic-noise-qvm-trajectories-match-density ()
+  ;; Sampling pure-state trajectories reproduces the decay of the
+  ;; density matrix.
+  (let* ((qvm (make-instance 'qvm:basic-noise-qvm :number-of-qubits 1 :avg-gate-time 1))
+         (shots 2000)
+         (expected (exp -1d0))
+         (tolerance (* 5 (sqrt (/ (* expected (- 1 expected)) shots)))))
+    (setf (qvm::qubit-t1 qvm 0) 10)
+    (let ((ones (run-n-shot-program shots qvm "DECLARE R0 BIT; X 0; I 0; I 0; I 0; I 0; I 0; I 0; I 0; I 0; I 0; MEASURE 0 R0")))
+      (is (< (abs (- (/ ones shots) expected)) tolerance)))))

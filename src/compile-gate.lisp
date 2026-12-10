@@ -481,11 +481,21 @@ If the gate can't be compiled, return (VALUES NIL NIL).")
   (check-type gate-app quil:gate-application)
   (quil:gate-application-gate gate-app))
 
+(defun well-formed-gate-application-p (isn)
+  "Does the gate application ISN act on as many distinct qubits as its gate does?"
+  (let ((qubits (mapcar #'quil:qubit-index (quil:application-arguments isn))))
+    (and (= (quil:gate-dimension (pull-teeth-to-get-a-gate isn))
+            (expt 2 (length qubits)))
+         (= (length qubits) (length (remove-duplicates qubits))))))
+
 (defmethod compile-instruction (qvm (isn quil:gate-application))
   ;; Reject compiling an operator with unknown parameters.
   ;;
   ;; TODO: Add this feature.
-  (if (not (every #'quil:is-constant (quil:application-parameters isn)))
+  ;;
+  ;; Malformed applications are left for the interpreter to reject.
+  (if (or (not (every #'quil:is-constant (quil:application-parameters isn)))
+          (not (well-formed-gate-application-p isn)))
       isn
       (multiple-value-bind (class-name initargs)
           (compile-operator

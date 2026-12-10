@@ -56,6 +56,7 @@
             (null (slot-value qvm 'state)))
     (%set-state (make-pure-state (number-of-qubits qvm))
                 qvm))
+  (check-state-qubits qvm)
   ;; The NOISE-MODEL is not empty, allocate space for
   ;; TRIAL-AMPLITUDES in a PURE-STATE state. (This method is not
   ;; defined for a DMS)
@@ -193,6 +194,22 @@
     (ecase actual-outcome
       ((0) (if (<= r p00) 0 1))
       ((1) (if (<= r p01) 0 1)))))
+
+(defgeneric qubit-readout-povm (qvm qubit)
+  (:documentation "Return the readout POVM (p(0|0) p(0|1) p(1|0) p(1|1)) of QUBIT on the QVM, or NIL if the readout of QUBIT is noiseless.")
+  (:method (qvm qubit)
+    (declare (ignore qvm qubit))
+    nil)
+  (:method ((qvm channel-qvm) qubit)
+    (gethash qubit (readout-povms (noise-model qvm)))))
+
+(defun perturb-measured-bit (qvm qubit bit)
+  "Return the bit that is recorded when QUBIT of the QVM is measured to be BIT, which may differ from BIT due to readout noise."
+  (let ((povm (qubit-readout-povm qvm qubit)))
+    (if (null povm)
+        bit
+        (destructuring-bind (p00 p01 p10 p11) povm
+          (perturb-measurement bit p00 p01 p10 p11)))))
 
 (defun check-povm (povm)
   "Verify that the list POVM contains a valid single qubit diagonal POVM, given as the list (p(0|0) p(0|1) p(1|0) p(1|1))."

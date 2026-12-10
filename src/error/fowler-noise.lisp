@@ -118,14 +118,12 @@ WARNING: Deep copy does _not_ include the classical memory subsystem. Writes to 
 (defmethod %fast-apply ((qvm fowler-pure-state-qvm) instr-name qubit)
   (let* ((gate (quil:gate-definition-to-gate (quil:lookup-standard-gate instr-name)))
          (pure-state (qvm::state qvm)))
-    (apply-gate-to-state gate pure-state (list (quil:qubit qubit)))))
+    (apply-gate-to-state gate pure-state (list qubit))))
 
 (defmethod %fast-apply ((qvm fowler-stabilizer-qvm) instr-name qubit)
-  (let* ((instr (quil:build-gate instr-name () qubit))
-         (clifford (qvm::gate-application-to-clifford instr)))
-    (apply (qvm::compile-clifford clifford)
-           (qvm::stabilizer-qvm-tableau qvm)
-           (list qubit))))
+  (apply (qvm::compile-clifford (qvm::standard-gate-clifford instr-name))
+         (qvm::stabilizer-qvm-tableau qvm)
+         (list qubit)))
 
 ;;;
 ;;; noise behavior definitions

@@ -155,3 +155,28 @@ S 1")))
           :for m := (cl-quil.clifford::clifford-to-matrix c)
           :for d := (cl-quil.clifford::matrix-to-clifford m)
           :do (is (cl-quil.clifford::clifford= c d)))))
+
+(deftest test-stabilizer-qvm-gate-identity ()
+  "The stabilizer QVM distinguishes gates by their definitions and parameters, not their names."
+  (flet ((measured-bit (program)
+           (let ((qvm (qvm::make-stabilizer-qvm 1))
+                 (pp (quil:parse-quil program)))
+             (load-program qvm pp :supersede-memory-subsystem t)
+             (run qvm)
+             (qvm:memory-ref qvm "ro" 0))))
+    (is (= 0 (measured-bit "DEFGATE LOCALDEF:
+    1, 0
+    0, 1
+DECLARE ro BIT
+LOCALDEF 0
+MEASURE 0 ro")))
+    (is (= 1 (measured-bit "DEFGATE LOCALDEF:
+    0, 1
+    1, 0
+DECLARE ro BIT
+LOCALDEF 0
+MEASURE 0 ro")))
+    (is (= 1 (measured-bit "DECLARE ro BIT; RX(pi) 0; MEASURE 0 ro")))
+    (is (= 0 (measured-bit "DECLARE ro BIT; RX(pi) 0; RX(-pi) 0; MEASURE 0 ro")))
+    (is (= 1 (measured-bit "DECLARE ro BIT; DECLARE theta REAL; MOVE theta 3.141592653589793; RX(theta) 0; MEASURE 0 ro")))
+    (is (= 1 (measured-bit "DECLARE ro BIT; H 0; DAGGER S 0; DAGGER S 0; H 0; MEASURE 0 ro")))))

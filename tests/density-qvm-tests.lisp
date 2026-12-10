@@ -167,3 +167,57 @@ MEASURE 0"))
     (qvm:load-program qvm p :supersede-memory-subsystem t)
     (run qvm)
     (is (= 0 (memory-ref qvm "ro" 0)))))
+
+(deftest test-density-qvm-default-state ()
+  "Density QVMs made without a state get a full density matrix."
+  (dolist (class '(qvm:density-qvm qvm::mixed-state-qvm))
+    (let ((qvm (make-instance class :number-of-qubits 3)))
+      (is (= 64 (length (qvm::amplitudes qvm))))
+      (is (= 3 (qvm::num-qubits (qvm::state qvm))))
+      (is (= 1 (density-matrix-trace qvm)))))
+  ;; A vector with 2^(2n+1) elements isn't a density matrix.
+  (signals error (make-instance 'qvm:density-matrix-state
+                                :num-qubits 1
+                                :elements-vector (qvm::make-lisp-cflonum-vector 8)))
+  ;; A state too small for the QVM is rejected.
+  (signals error (make-instance 'qvm:density-qvm
+                                :number-of-qubits 3
+                                :state (qvm:make-density-matrix-state 2))))
+
+(deftest test-density-qvm-reset-qubit ()
+  "Resetting one qubit of a Bell pair leaves the other one maximally mixed."
+  (let ((qvm (qvm:make-density-qvm 2)))
+    (load-program qvm (quil:parse-quil "H 0; CNOT 0 1; RESET 1"))
+    (run qvm)
+    (let ((rho (qvm::matrix-view (qvm::state qvm))))
+      (dotimes (i 4)
+        (dotimes (j 4)
+          (is (cflonum= (if (and (= i j) (< i 2)) 1/2 0) (aref rho i j) 1d-12)))))))
+
+(deftest test-density-qvm-gate-modifiers ()
+  "Gates with modifiers act on density matrices as they do on wavefunctions."
+  (let* ((program (quil:parse-quil "H 0; CONTROLLED X 0 1; DAGGER S 1; FORKED RX(pi/2, pi/3) 1 2; DAGGER CONTROLLED RY(0.7) 2 0"))
+         (density-qvm (qvm:make-density-qvm 3))
+         (pure-qvm (qvm:make-qvm 3)))
+    (load-program density-qvm program)
+    (run density-qvm)
+    (load-program pure-qvm program)
+    (run pure-qvm)
+    (let ((rho (qvm::matrix-view (qvm::state density-qvm)))
+          (psi (qvm::amplitudes pure-qvm)))
+      (dotimes (i 8)
+        (dotimes (j 8)
+          (is (cflonum= (* (aref psi i) (conjugate (aref psi j))) (aref rho i j) 1d-10)))))))
+
+(deftest test-noisy-gate-definitions-ignore-modified-gates ()
+  "A noisy definition of a gate doesn't apply to that gate with modifiers."
+  (let ((identity (list (magicl:eye 2 :type '(complex double-float)))))
+    (flet ((excited-probability (qvm program)
+             (qvm::set-noisy-gate qvm "X" '(0) identity)
+             (load-program qvm (quil:parse-quil program))
+             (run qvm)
+             (qvm::get-excited-state-probability (qvm::state qvm) 0)))
+      (dolist (make-qvm (list (lambda () (qvm:make-density-qvm 1))
+                              (lambda () (make-instance 'qvm:noisy-qvm :number-of-qubits 1))))
+        (is (double-float= 0 (excited-probability (funcall make-qvm) "X 0") 1d-12))
+        (is (double-float= 1 (excited-probability (funcall make-qvm) "DAGGER X 0") 1d-12))))))
