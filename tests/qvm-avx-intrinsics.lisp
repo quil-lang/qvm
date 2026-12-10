@@ -70,6 +70,38 @@
       (is (every #'cflonum= vec1 vec2))))
   nil)
 
+(deftest test-avx2-indexed-matmuls ()
+  "The AVX2 multiplications that load the vector from an array compute exactly what the others do."
+  (skip-unless (qvm::avx2-supported-p))
+  (let ((*random-state* (sb-ext:seed-random-state 1415))
+        (vector (make-array 8 :element-type '(complex double-float))))
+    (flet ((random-complex ()
+             (complex (- (random 2d0) 1d0) (- (random 2d0) 1d0))))
+      (loop :repeat 100 :do
+        (map-into vector #'random-complex)
+        (destructuring-bind (i0 i1 i2 i3 &rest rest) (alexandria:shuffle (alexandria:iota 8))
+          (declare (ignore rest))
+          (multiple-value-bind (m0r m0i m1r m1i)
+              (qvm-intrinsics::2x2matrix-to-simd (random-complex) (random-complex)
+                                                 (random-complex) (random-complex))
+            (is (equal (multiple-value-list
+                        (qvm-intrinsics::matmul2-simd m0r m0i m1r m1i (aref vector i0) (aref vector i1)))
+                       (multiple-value-list
+                        (qvm-intrinsics::matmul2-simd-indexed m0r m0i m1r m1i vector i0 i1)))))
+          (multiple-value-bind (m0r m0i m1r m1i m2r m2i m3r m3i)
+              (qvm-intrinsics::2x4matrix-to-simd (random-complex) (random-complex)
+                                                 (random-complex) (random-complex)
+                                                 (random-complex) (random-complex)
+                                                 (random-complex) (random-complex))
+            (is (equal (multiple-value-list
+                        (qvm-intrinsics::matmul4-simd-half m0r m0i m1r m1i m2r m2i m3r m3i
+                                                           (aref vector i0) (aref vector i1)
+                                                           (aref vector i2) (aref vector i3)))
+                       (multiple-value-list
+                        (qvm-intrinsics::matmul4-simd-half-indexed m0r m0i m1r m1i m2r m2i m3r m3i
+                                                                   vector i0 i1 i2 i3)))))))))
+  nil)
+
 (deftest test-avx2-kernels-match-reference ()
   "The AVX2 kernels, like the portable ones, apply dense operators on one or two qubits like explicit summation does, serially and in parallel."
   (skip-unless (qvm::avx2-supported-p))
