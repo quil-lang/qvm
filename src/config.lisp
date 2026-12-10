@@ -37,7 +37,7 @@ This parameter should be optimized for end-user convenience.")
   "Inline the actual gate matrices into the compiled instructions.")
 
 (defvar *compile-measure-chains* nil
-  "Compile chains of measures into an efficient sampling.")
+  "Compile chains of measures of all qubits into an efficient sampling. (RUN executes the other chains of measures of a PURE-STATE-QVM together anyway.)")
 
 (defun enable-all-qvm-optimizations ()
   (setf *compile-before-running* t

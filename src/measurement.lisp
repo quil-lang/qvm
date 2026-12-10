@@ -67,6 +67,72 @@
           (setf (aref vec-density k)
                 (* inv-norm (aref vec-density k)))))))
 
+(defgeneric force-measurements (outcome mask state)
+  (:documentation "Collapse the qubits of STATE that are selected by the bit mask MASK to the values of the corresponding bits of the basis state OUTCOME, as if they had been measured with those results, and renormalize STATE, unless the results have probability zero. Return STATE."))
+
+(defmethod force-measurements (outcome mask (state pure-state))
+  (let* ((wavefunction (state-elements state))
+         (outcome (logand outcome mask))
+         (measured-qubits (loop :for q :below (num-qubits state)
+                                :when (logbitp q mask)
+                                  :collect q))
+         (probability (%outcome-probability wavefunction outcome measured-qubits)))
+    (%project-wavefunction wavefunction outcome mask (if (plusp probability)
+                                                         (/ (sqrt probability))
+                                                         (flonum 1)))
+    state))
+
+(defun %outcome-probability (wavefunction outcome qubits)
+  "The probability of measuring the qubits in the ascending list QUBITS of WAVEFUNCTION and obtaining the values of the corresponding bits of the basis state OUTCOME, whose other bits are zero."
+  (declare #.*optimize-dangerously-fast*
+           (type quantum-state wavefunction)
+           (type amplitude-address outcome)
+           (type list qubits))
+  ;; Sum over the basis states with those values, by injecting the
+  ;; values of the measured qubits into every combination of the
+  ;; other qubits.
+  (psum-dotimes (i (ash (length wavefunction) (- (length qubits))))
+    (let ((address i))
+      (declare (type amplitude-address address))
+      (dolist (q qubits)
+        (setf address (inject-bit address q)))
+      (probability (aref wavefunction (logior address outcome))))))
+
+(defun %project-wavefunction (wavefunction outcome mask scale)
+  "Multiply the amplitudes of WAVEFUNCTION whose basis states agree with OUTCOME on the bits of MASK by SCALE, and set the others to zero."
+  (declare #.*optimize-dangerously-fast*
+           (type quantum-state wavefunction)
+           (type amplitude-address outcome mask)
+           (type flonum scale))
+  (pdotimes (i (length wavefunction) wavefunction)
+    (declare (type amplitude-address i))
+    (setf (aref wavefunction i)
+          (if (= outcome (logand i mask))
+              (* scale (aref wavefunction i))
+              (cflonum 0)))))
+
+(defmethod force-measurements (outcome mask (state density-matrix-state))
+  ;; A density matrix is collapsed by zeroing every entry whose row or
+  ;; column disagrees with the outcome. Entry k of the vectorized
+  ;; density matrix is in row k / 2^n and column k mod 2^n.
+  (let* ((n (num-qubits state))
+         (dim (expt 2 n))
+         (rho (state-elements state))
+         (outcome (logand outcome mask))
+         (probability (loop :for r :below dim
+                            :when (= outcome (logand r mask))
+                              :sum (realpart (aref rho (+ (* r dim) r))) :of-type flonum)))
+    (declare (type quantum-state rho)
+             (type amplitude-address outcome mask))
+    (let ((scale (if (plusp probability) (/ probability) (flonum 1))))
+      (declare (type flonum scale))
+      (pdotimes (k (length rho) state)
+        (setf (aref rho k)
+              (if (and (= outcome (logand k mask))
+                       (= outcome (logand (ash k (- n)) mask)))
+                  (* scale (aref rho k))
+                  (cflonum 0)))))))
+
 
 (defgeneric get-excited-state-probability (state qubit)
   (:documentation "Get the excited state probability from the wavefunction (if PURE-STATE) or density matrix (if DENSITY-MATRIX-STATE).")

@@ -24,7 +24,7 @@
                (format stream "~2%which could not be executed because ~A" reason)))))
 
 (defgeneric transition (qvm instr)
-  (:documentation "Execute the instruction INSTR on the QVM.
+  (:documentation "Execute the instruction INSTR on the QVM. (When RUN reaches a chain of consecutive measurements on a PURE-STATE-QVM, it executes the whole chain with one transition. See EXECUTE-MEASURE-CHAIN.)
 
 Return just the resulting (possibly modified) QVM after executing INSTR. (Historical note: used to also return pc)"))
 
@@ -148,6 +148,93 @@ Return just the resulting (possibly modified) QVM after executing INSTR. (Histor
   (incf (pc qvm))
   (apply-measure-discard-to-state qvm (state qvm) instr)
   qvm)
+
+;;; Measuring a qubit takes a pass over the state to compute the
+;;; probabilities of its outcomes, and another to collapse the
+;;; state. When RUN reaches a chain of consecutive measurements, as at
+;;; the end of most programs, it executes the whole chain as one
+;;; transition, which samples the outcomes of all of its measurements
+;;; together and collapses the state once.
+;;;
+;;; This is equivalent to executing the measurements one at a time
+;;; (only the random numbers drawn differ), because the outcomes of
+;;; measurements in the computational basis have the same joint
+;;; distribution and leave the same state whichever order they're
+;;; made in. Since the chain is found at the pc, a program that jumps
+;;; into the middle of a run of measurements executes the rest of
+;;; the run. Executing instructions with TRANSITION, as when stepping
+;;; through a program, measures one qubit at a time.
+
+(defvar *measure-chain-qvm* nil
+  "The QVM whose program RUN is executing, if its chains of measurements may be executed together.")
+
+(defmethod run :around ((qvm pure-state-qvm))
+  (if (measure-chains-p qvm)
+      (let ((*measure-chain-qvm* qvm))
+        (call-next-method))
+      (call-next-method)))
+
+(defun measure-chain-member-p (code k)
+  "Is the instruction at position K of CODE one of two or more consecutive MEASURE and MEASURE-discard instructions?"
+  (flet ((measurement-at-p (i)
+           (and (< -1 i (length code))
+                (typep (aref code i) '(or quil:measure quil:measure-discard)))))
+    (and (measurement-at-p k)
+         (or (measurement-at-p (1- k))
+             (measurement-at-p (1+ k))))))
+
+(defun measure-chain-length (qvm instr)
+  "If the instruction INSTR at the pc of the QVM begins a chain of two or more consecutive MEASURE and MEASURE-discard instructions that may be executed together, return the length of the chain. Otherwise, return NIL."
+  (when (eq qvm *measure-chain-qvm*)
+    (let ((code (program qvm))
+          (start (pc qvm))
+          (num-qubits (number-of-qubits qvm)))
+      (when (eq instr (aref code start))
+        (let ((length (loop :for k :from start :below (length code)
+                            :for isn := (aref code k)
+                            :while (and (typep isn '(or quil:measure quil:measure-discard))
+                                        (< (quil:qubit-index (quil:measurement-qubit isn))
+                                           num-qubits))
+                            :count t)))
+          (and (<= 2 length) length))))))
+
+(defun execute-measure-chain (qvm length)
+  "Execute the chain of LENGTH measurements at the pc of the QVM, as if one after the other, by sampling the outcomes of all of the measurements together and collapsing the state once."
+  (let* ((code (program qvm))
+         (start (pc qvm))
+         (outcome (sample-wavefunction-as-distribution-in-parallel-truly
+                   (amplitudes qvm)
+                   (random 1.0d0)))
+         (mask 0)
+         (executed 0))
+    (unwind-protect
+         (loop :for k :from start :below (+ start length)
+               :for isn := (aref code k)
+               :for q := (quil:qubit-index (quil:measurement-qubit isn))
+               :do (setf mask (logior mask (ash 1 q)))
+                   (incf executed)
+                   (when (typep isn 'quil:measure)
+                     (setf (dereference-mref qvm (quil:measure-address isn))
+                           (ldb (byte 1 q) outcome))))
+      ;; If storing a result failed, the instructions up to and
+      ;; including that one have been executed, and their qubits
+      ;; measured.
+      (setf (pc qvm) (+ start executed))
+      (unless (zerop mask)
+        (force-measurements outcome mask (state qvm))))
+    qvm))
+
+(defmethod transition ((qvm pure-state-qvm) (instr quil:measure))
+  (let ((length (measure-chain-length qvm instr)))
+    (if length
+        (execute-measure-chain qvm length)
+        (call-next-method))))
+
+(defmethod transition ((qvm pure-state-qvm) (instr quil:measure-discard))
+  (let ((length (measure-chain-length qvm instr)))
+    (if length
+        (execute-measure-chain qvm length)
+        (call-next-method))))
 
 (defmethod transition ((qvm base-qvm) (instr measure-all))
   (multiple-value-bind (qvm state) (measure-all qvm)

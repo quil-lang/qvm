@@ -613,9 +613,9 @@ If the gate can't be compiled, return (VALUES NIL NIL).")
 ;;; and collapses them into a single sampling operation.
 ;;;
 ;;; This compilation trick is only triggered if there is a contiguous
-;;; sequence of measurements on *all* qubits. As such, many completely
-;;; valid programs fail this check, and the optimization won't kick
-;;; in.
+;;; sequence of measurements on *all* qubits. Other chains aren't
+;;; compiled, so that RUN executes them together (see
+;;; EXECUTE-MEASURE-CHAIN).
 
 (defclass measure-all ()
   ((storage :initarg :storage
