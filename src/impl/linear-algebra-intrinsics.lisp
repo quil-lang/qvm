@@ -178,7 +178,7 @@ Uses AVX2 features."
 (defun matmul2* (v x y z a b)
   "Sample matmul2 function. Used for benchmarking AVX2 versions."
   (declare (type (complex double-float) v x y z a b)
-           (values (values (complex double-float) (complex double-float))))
+           (values (complex double-float) (complex double-float)))
   (declare (optimize (speed 3) (safety 0) (debug 0) (space 0)))
   (values (+ (* a v)
              (* b x))

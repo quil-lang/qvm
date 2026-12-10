@@ -5,8 +5,8 @@
 (defpackage #:dqvm2
   (:use #:common-lisp
         #:cl-mpi
-        #:cl-mpi-extensions
         #:static-vectors)
+  (:local-nicknames (#:quil #:cl-quil.frontend))
   (:import-from #:qvm
                 #:boolean-bit
                 #:defun-inlinable
@@ -63,5 +63,4 @@
 (defpackage #:dqvm2-user
   (:use #:common-lisp
         #:cl-mpi
-        #:cl-mpi-extensions
         #:dqvm2))

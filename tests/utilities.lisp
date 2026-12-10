@@ -12,6 +12,11 @@
        (t
         ,@body))))
 
+#-windows
+(defun shared-memory-test-name (prefix sequence-number)
+  "A POSIX shared memory name for a test, unique to this process so that concurrent test runs don't collide."
+  (format nil "~A__~D__~D" prefix (cffi:foreign-funcall "getpid" :int) sequence-number))
+
 (defmacro with-output-to-quil (&body body)
   `(let ((quil:*allow-unresolved-applications* t))
      (quil:parse-quil
@@ -54,7 +59,7 @@ In general, this macro is used in order to *explicitly* test for identical behav
                (,execution-body))))
        ,@(when (member ':interpret-no-kernel modes)
            (list
-            `(let ((qvm:*compile-before-running* t)
+            `(let ((qvm:*compile-before-running* nil)
                    (qvm::*available-kernels* nil))
                (format t "~&    [interpreting without serial kernel]~%")
                (finish-output)

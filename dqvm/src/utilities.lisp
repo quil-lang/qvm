@@ -11,16 +11,14 @@
 
 (defun instruction->string (instruction)
   "Return string representation of INSTRUCTION."
-  (format nil "~/cl-quil:instruction-fmt/" instruction))
-
-(defun string->instruction (string)
-  "Return instruction corresponding to STRING."
-  (aref (quil:parsed-program-executable-code (quil:parse-quil string)) 0))
+  (with-output-to-string (stream)
+    (quil:print-instruction instruction stream)))
 
 (defun get-maximum-arity (instructions)
   "Return the maximum arity of an array of INSTRUCTIONS."
   (loop :for instruction :across instructions
-        :maximizing (length (quil::arguments instruction))))
+        :when (typep instruction 'quil:gate-application)
+          :maximize (length (quil:application-arguments instruction))))
 
 (defun dqvm-error (datum &rest arguments)
   "Signal the condition formed by DATUM and ARGUMENTS."

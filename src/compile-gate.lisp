@@ -485,7 +485,7 @@ If the gate can't be compiled, return (VALUES NIL NIL).")
   ;; Reject compiling an operator with unknown parameters.
   ;;
   ;; TODO: Add this feature.
-  (if (not (every #'quil::is-constant (quil:application-parameters isn)))
+  (if (not (every #'quil:is-constant (quil:application-parameters isn)))
       isn
       (multiple-value-bind (class-name initargs)
           (compile-operator
@@ -506,12 +506,12 @@ If the gate can't be compiled, return (VALUES NIL NIL).")
                      :operator ,(quil:application-operator isn)
                      :parameters ,(quil:application-parameters isn)
                      :arguments ,(quil:application-arguments isn)
-                     ,@(if (quil::anonymous-gate-application-p isn)
+                     ,@(if (quil:anonymous-gate-application-p isn)
                            nil
-                           `(:name-resolution ,(quil::gate-application-resolution isn)))
-                     ,@(if (not (slot-boundp isn 'quil::gate))
+                           `(:name-resolution ,(quil:gate-application-resolution isn)))
+                     ,@(if (not (slot-boundp isn 'quil:gate))
                            nil
-                           `(:gate ,(quil::gate-application-gate isn)))
+                           `(:gate ,(quil:gate-application-gate isn)))
                      ;; The rest of the inirargs
                      ,@initargs)))
              (apply #'make-instance class-name all-initargs)))))))

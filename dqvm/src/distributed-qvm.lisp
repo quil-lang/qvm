@@ -110,7 +110,7 @@
         :for i :from 0
         ;; We reverse the arguments of INSTRUCTION to account for the
         ;; ordering of the standard gates.
-        :for qubit :in (reverse (quil::arguments instruction))
+        :for qubit :in (reverse (quil:application-arguments instruction))
         :unless (= i (quil:qubit-index qubit)) :do
           (pushnew (cons i (quil:qubit-index qubit)) transpositions)
         :finally (return (make-permutation transpositions))))
@@ -124,26 +124,23 @@ The file format is a consecutive set of bytes containing the floating point repr
   (uiop:delete-file-if-exists filename)
 
   (let ((addresses (addresses qvm))
-        (amplitudes (amplitudes qvm))
-        (amode (logior mpi::+mpi-mode-create+ mpi::+mpi-mode-wronly+)))
+        (amplitudes (amplitudes qvm)))
 
-    (mpi::with-open-mpi-file (fh filename amode)
+    (with-open-mpi-file (fh filename :output t)
       (loop :for offset :from 0 :by qvm::+octets-per-cflonum+
             :for ptr-amplitude := (static-vector-pointer amplitudes :offset offset)
             :for index :from 0 :below (number-of-addresses addresses)
             :for address := (get-address-by-offset addresses index)
             :for file-offset := (* address qvm::+octets-per-cflonum+)
-            :do (mpi::%mpi-file-write-at fh file-offset ptr-amplitude 1 +mpi-cflonum+
-                                         (cffi:null-pointer))))))
+            :do (check-mpi (dqvm-file-transfer fh 1 file-offset ptr-amplitude
+                                               qvm::+octets-per-cflonum+))))))
 
 ;;; XXX Add functions to handle the case when a program is reloaded and block-size changes.
 
 (defmethod load-wavefunction ((qvm distributed-qvm) filename)
   "Load wavefunction from FILENAME into QVM's AMPLITUDES slot."
-  (when (zerop +rank+)
-    (let ((wf (amplitudes qvm)))
-      (mpi::with-open-mpi-file (fh filename mpi::+mpi-mode-rdonly+)
-        (cffi:with-foreign-object (status '(:struct mpi::mpi-status))
-          (mpi::%mpi-file-read fh (static-vector-pointer wf) (length wf) +mpi-cflonum+ status)
-          (unless (plusp (mpi-get-count status mpi::+mpi-double-complex+))
-            (error "Unable to read wavefunction from ~s." filename)))))))
+  (with-open-mpi-file (fh filename)
+    (when (zerop (rank qvm))
+      (let ((wf (amplitudes qvm)))
+        (check-mpi (dqvm-file-transfer fh 0 0 (static-vector-pointer wf)
+                                       (* (length wf) qvm::+octets-per-cflonum+)))))))

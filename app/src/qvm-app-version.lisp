@@ -37,43 +37,48 @@
 
 (declaim (special *logger*))
 
+(defparameter *latest-release-url* "https://api.github.com/repos/quil-lang/qvm/releases/latest"
+  "The URL of a JSON description of the latest QVM release.")
+
+(defparameter *releases-page-url* "https://github.com/quil-lang/qvm/releases"
+  "The URL of a page listing QVM releases.")
+
 (defun query-latest-sdk-version (&key (proxy nil))
-  "Get the latest SDK qvm version, or NIL if unavailable."
+  "Get the version of the latest QVM release, or NIL if unavailable."
   (handler-case
-      (let* ((s (drakma:http-request
-                 (format nil "http://downloads.rigetti.com/qcs-sdk/versions?qvm=~A"
-                         +QVM-VERSION+)
-                 :want-stream t
-                 :proxy proxy))
-             (p (yason:parse s)))
-        (multiple-value-bind (version success)
-            (gethash "qvm" (gethash "latest" p))
-          (when success
-            version)))
+      (let ((s (drakma:http-request *latest-release-url*
+                                    :want-stream t
+                                    :proxy proxy
+                                    :additional-headers '(("Accept" . "application/vnd.github+json")))))
+        (unwind-protect
+             (let* ((p (yason:parse s))
+                    (tag (and (hash-table-p p) (gethash "tag_name" p))))
+               (when (stringp tag)
+                 (string-left-trim "v" tag)))
+          (close s)))
     (usocket:ns-error (condition)
-      (cl-syslog:rfc-log (*logger* :warning "Encountered a name resolution error when fetching latest SDK version. (~A)" condition)
+      (cl-syslog:rfc-log (*logger* :warning "Encountered a name resolution error when fetching the latest QVM version. (~A)" condition)
         (:msgid "LOG0000"))
       nil)
     (usocket:socket-error (condition)
-      (cl-syslog:rfc-log (*logger* :warning "Encountered a socket error when fetching latest SDK version. (~A)" condition)
+      (cl-syslog:rfc-log (*logger* :warning "Encountered a socket error when fetching the latest QVM version. (~A)" condition)
         (:msgid "LOG0000"))
       nil)
     (usocket:ns-try-again-condition (condition)
-      (cl-syslog:rfc-log (*logger* :warning "Encountered EAGAIN when fetching latest SDK version. Not retrying; just ignoring. (~A)" condition)
+      (cl-syslog:rfc-log (*logger* :warning "Encountered EAGAIN when fetching the latest QVM version. Not retrying; just ignoring. (~A)" condition)
         (:msgid "LOG0000"))
       nil)
     (usocket:ns-condition (condition)
-      (cl-syslog:rfc-log (*logger* :warning "Encountered a presumably benign socket condition that prohibits fetching latest SDK version. Just ignoring. (~A)" condition)
+      (cl-syslog:rfc-log (*logger* :warning "Encountered a presumably benign socket condition that prohibits fetching the latest QVM version. Just ignoring. (~A)" condition)
         (:msgid "LOG0000"))
       nil)
     (error (condition)
-      (cl-syslog:rfc-log (*logger* :warning "Encountered an error when fetching latest SDK version. (~A)" condition)
+      (cl-syslog:rfc-log (*logger* :warning "Encountered an error when fetching the latest QVM version. (~A)" condition)
         (:msgid "LOG0000"))
       nil)))
 
 (defun sdk-update-available-p (current-version &key (proxy nil))
-  "Test whether the current SDK version is the latest SDK
-version. Second value returned indicates the latest version."
+  "Test whether CURRENT-VERSION is older than the latest QVM release. Second value returned indicates the latest version."
   (let ((latest (query-latest-sdk-version :proxy proxy)))
     (values (and latest (uiop:version< current-version latest))
             latest)))
@@ -88,11 +93,11 @@ version. Second value returned indicates the latest version."
           ;; There was some kind of issue getting the version and a warning was already emitted.
           )
          ((not available?)
-          (cl-syslog:rfc-log (*logger* :info "This is the latest version of the SDK.")
+          (cl-syslog:rfc-log (*logger* :info "This is the latest version of the QVM.")
             (:msgid "LOG0001")))
          (available?
-          (cl-syslog:rfc-log (*logger* :notice "An update is available to the SDK. You have version ~A. ~
-Version ~A is available from https://downloads.rigetti.com/~%"
-                                       +QVM-VERSION+ latest)
+          (cl-syslog:rfc-log (*logger* :notice "An update is available to the QVM. You have version ~A. ~
+Version ~A is available from ~A~%"
+                                       +QVM-VERSION+ latest *releases-page-url*)
             (:msgid "LOG0001"))))))
    :name "Version Check"))

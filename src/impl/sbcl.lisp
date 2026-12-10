@@ -9,12 +9,23 @@
 (defun shm-vector-header-size ()
   (* sb-vm:vector-data-offset sb-vm:n-word-bytes))
 
-;; +array-header-size+ and %allocation-size were originally in
-;; static-vectors but commit c85d2826955c0a8b7ffce87b270687cb8d3ed254
-;; removed them. Depending on not-exported functions is bad for this
-;; reason.
+;; +array-header-size+, %allocation-size and the widetag computation
+;; below were originally borrowed from static-vectors internals, which
+;; have since been removed (most recently
+;; STATIC-VECTORS::VECTOR-WIDETAG-AND-N-BITS). Depending on
+;; non-exported functions is bad for this reason, so these only use
+;; symbols exported by SBCL.
 (defconstant +array-header-size+
   (* sb-vm:vector-data-offset sb-vm:n-word-bytes))
+
+(defun %vector-widetag-and-n-bits (element-type)
+  "Return the widetag and the number of bits per element of a specialized vector whose element type is ELEMENT-TYPE."
+  (let* ((widetag (sb-kernel:widetag-of (make-array 0 :element-type element-type)))
+         (saetp (find widetag sb-vm:*specialized-array-element-type-properties*
+                      :key #'sb-vm:saetp-typecode)))
+    (when (null saetp)
+      (error "Can't determine the vector layout of the element type ~S." element-type))
+    (values widetag (sb-vm:saetp-n-bits saetp))))
 
 (defun %allocation-size (length widetag n-bits)
   (flet ((string-widetag-p (widetag)
@@ -34,7 +45,7 @@
   "Return the size, in octets, needed to store a simple-array of
 NUM-ELEMENTS ELEMENT-TYPE objects."
   (multiple-value-bind (widetag n-bits)
-      (static-vectors::vector-widetag-and-n-bits element-type)
+      (%vector-widetag-and-n-bits element-type)
     (%allocation-size num-elements widetag n-bits)))
 
 (defun shm-vector-from-pointer (pointer num-elements element-type)
@@ -42,7 +53,7 @@ NUM-ELEMENTS ELEMENT-TYPE objects."
 ELEMENT-TYPE created at POINTER, and a finalizer that is called to
 clean up that vector."
   (multiple-value-bind (widetag n-bits)
-      (static-vectors::vector-widetag-and-n-bits element-type)
+      (%vector-widetag-and-n-bits element-type)
     (declare (ignore n-bits))
     (setf (sb-sys:sap-ref-word pointer 0) widetag
           (sb-sys:sap-ref-word pointer sb-vm:n-word-bytes) (sb-vm:fixnumize num-elements))

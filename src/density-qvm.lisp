@@ -126,7 +126,7 @@ POVM must be a 4-element list of double-floats."))
   (assert (typep (quil:application-operator instr) 'quil:named-operator) ; TODO XXX support gate modifiers
           (instr)
           "The density QVM doesn't support gate modifiers.")
-  (let*  ((gate-name (quil::application-operator-root-name instr))
+  (let*  ((gate-name (quil:application-operator-root-name instr))
           (params (mapcar (lambda (p) (force-parameter p qvm))
                           (quil:application-parameters instr)))
           (qubits (mapcar #'quil:qubit-index (quil:application-arguments instr)))

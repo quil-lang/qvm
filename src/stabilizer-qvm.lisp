@@ -37,8 +37,8 @@
 (defun gate-application-to-clifford (gate-app)
   (check-type gate-app quil:gate-application)
   (cond
-    ((quil::plain-operator-p (quil::application-operator gate-app))
-     (let ((name (quil::operator-description-name (quil::application-operator gate-app))))
+    ((quil:plain-operator-p (quil:application-operator gate-app))
+     (let ((name (quil:operator-description-root-name (quil:application-operator gate-app))))
        (multiple-value-bind (clifford exists?)
            (gethash name **cliffords**)
          (unless exists?
@@ -84,7 +84,7 @@
         (measure qvm q)
       ;; Conditionally do an X.
       (cond
-        ((= 1 measured-bit) (transition qvm (quil::build-gate "X" () q)))
+        ((= 1 measured-bit) (transition qvm (quil:build-gate "X" () q)))
         (t (incf (pc measured-qvm))))
       measured-qvm)))
 
@@ -169,7 +169,7 @@
           (setf (aref code j)
                 (make-instance 'quil:measure-discard :qubit (quil:qubit i))))))
     ;; hack: cheat so we don't run this transform
-    (quil::record-transform 'quil::patch-labels program)
+    (quil::record-transform 'quil:patch-labels program)
     program))
 
 (defmethod transition ((qvm stabilizer-qvm) (instr clifford-application))

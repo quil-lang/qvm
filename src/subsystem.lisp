@@ -170,7 +170,7 @@ Note: Duplicate qubits are ignored."
              ;;
              ;; in ψ from a(1-l) / al * al bj. If this ever fails, the
              ;; ancilla is actually entangled.
-             ((not (quil::double= (aref ψ j) (* ratio (aref ψ (logxor j (ash 1 qubit))))))
+             ((not (quil:double= (aref ψ j) (* ratio (aref ψ (logxor j (ash 1 qubit))))))
               (cerror "Continue anyway."
                       "Tried to disentagle qubit ~D that is actually entangled."
                       qubit)))))

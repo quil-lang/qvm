@@ -92,7 +92,7 @@ a noisy identity gate I' as defined in MAKE-PAULI-NOISE-MAP.
   (assert (typep (quil:application-operator instr) 'quil:named-operator)
           (instr)
           "The noisy QVM doesn't support gate modifiers.")
-  (let* ((gate-name (quil::operator-description-name (quil:application-operator instr)))
+  (let* ((gate-name (quil:operator-description-root-name (quil:application-operator instr)))
          (gate (pull-teeth-to-get-a-gate instr))
          (qubits (mapcar #'quil:qubit-index (quil:application-arguments instr)))
          (kraus-ops (gethash (list gate-name qubits) (noisy-gate-definitions qvm))))

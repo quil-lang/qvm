@@ -150,17 +150,17 @@ statements and convert them into a hash-table with keys
 "
   (let ((kraus-ops (make-hash-table :test 'equal)))
     (loop :for instr :across (quil:parsed-program-executable-code quil)
-          :when (typep instr 'cl-quil::pragma-add-kraus)
-            :do (let ((existing-ops (gethash (list (cl-quil::pragma-operator-name instr)
-                                                   (cl-quil::pragma-qubit-arguments instr))
+          :when (typep instr 'cl-quil.frontend:pragma-add-kraus)
+            :do (let ((existing-ops (gethash (list (cl-quil:pragma-operator-name instr)
+                                                   (cl-quil:pragma-qubit-arguments instr))
                                              kraus-ops))
-                      (d (expt 2 (length (cl-quil::pragma-qubit-arguments instr)))))
-                  (setf (gethash (list (cl-quil::pragma-operator-name instr)
-                                       (cl-quil::pragma-qubit-arguments instr))
+                      (d (expt 2 (length (cl-quil:pragma-qubit-arguments instr)))))
+                  (setf (gethash (list (cl-quil:pragma-operator-name instr)
+                                       (cl-quil:pragma-qubit-arguments instr))
                                  kraus-ops)
                         (append existing-ops
                                 (list (magicl:from-list
-                                       (cl-quil::pragma-matrix-entries instr)
+                                       (cl-quil:pragma-matrix-entries instr)
                                        (list d d)
                                        :type '(complex double-float))))))
                 ;; change to no-op to prevent the QVM from logging
@@ -177,9 +177,9 @@ single qubit readout povm.
 "
   (let ((readout-povms (make-hash-table :test 'equal)))
     (loop :for instr :across (quil:parsed-program-executable-code quil)
-          :when (typep instr 'cl-quil::pragma-readout-povm)
-            :do (setf (gethash (cl-quil::pragma-qubit-index instr) readout-povms)
-                      (cl-quil::pragma-matrix-entries instr))
+          :when (typep instr 'cl-quil.frontend:pragma-readout-povm)
+            :do (setf (gethash (cl-quil:pragma-qubit-index instr) readout-povms)
+                      (cl-quil:pragma-matrix-entries instr))
                 ;; change to no-op to prevent the QVM from logging
                 ;; warnings about these pragmas
                 (change-class instr 'cl-quil:no-operation))

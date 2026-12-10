@@ -236,15 +236,15 @@
   "The returned function is true if the instruction is a GATE-APPLICATION that is exactly equal to GATE."
   (lambda (instr)
     (and (typep instr 'quil:gate-application)
-         (quil::plain-operator-p (quil:application-operator instr))
-         (string= gate (quil::application-operator-root-name instr)))))
+         (quil:plain-operator-p (quil:application-operator instr))
+         (string= gate (quil:application-operator-root-name instr)))))
 
 (defun match-any-gates (&rest gates)
   "The returned function is true if there is any intersection between the instruction's gate and GATES."
   (lambda (instr)
     (and (typep instr 'quil:gate-application)
-         (quil::plain-operator-p (quil:application-operator instr))
-         (member (quil::application-operator-root-name instr) gates :test #'string=))))
+         (quil:plain-operator-p (quil:application-operator instr))
+         (member (quil:application-operator-root-name instr) gates :test #'string=))))
 
 (defun match-all-nq-gates (n)
   "The returned function is true if the instruction operates on N qubits."
@@ -277,4 +277,4 @@
 (defun match-instr-idxs (parsed-prog &rest idxs)
   "The returned function is true if the index of the INSTR in the program PARSED-PROG matches IDXS."
   (lambda (instr)
-    (member (position instr (quil::parsed-program-executable-code parsed-prog) :test 'eq) idxs)))
+    (member (position instr (quil:parsed-program-executable-code parsed-prog) :test 'eq) idxs)))

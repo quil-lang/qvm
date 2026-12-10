@@ -2,9 +2,18 @@
 ;;;;
 ;;;; Author: Robert Smith
 
+;;; The AVX2 kernels also use FMA3 instructions, so require both. The
+;;; runtime variable avx2_supported is a C int, so test its value
+;;; rather than whether it could be read.
 #+(and sbcl x86-64)
-#.(when (ignore-errors (sb-alien:extern-alien "avx2_supported" sb-alien:int))
-    (cl:push :qvm-avx2 cl:*features*)
+#.(let ((avx2 (ignore-errors (sb-alien:extern-alien "avx2_supported" sb-alien:int)))
+        (cpuid (find-symbol "%CPU-IDENTIFICATION" "SB-VM")))
+    (when (and (integerp avx2)
+               (/= 0 avx2)
+               (or (null cpuid)
+                   (not (fboundp cpuid))
+                   (logbitp 12 (nth-value 2 (funcall cpuid 1 0)))))
+      (cl:pushnew :qvm-avx2 cl:*features*))
     (values))
 
 (asdf:defsystem #:qvm
@@ -59,9 +68,10 @@
                (:file "impl/sbcl-intrinsics" :if-feature (:and :sbcl :qvm-intrinsics))
                (:file "impl/sbcl-avx-vops"
                 :if-feature (:and :sbcl :qvm-intrinsics :qvm-avx2))
-               (:file "impl/sbcl-x86-vops" :if-feature (:and :sbcl :qvm-intrinsics))
-               (:file "impl/linear-algebra-intrinsics" :if-feature :qvm-intrinsics)
-               (:file "impl/prefetch-intrinsics" :if-feature :qvm-intrinsics)
+               (:file "impl/sbcl-x86-vops" :if-feature (:and :sbcl :x86-64 :qvm-intrinsics))
+               (:file "impl/linear-algebra-intrinsics"
+                :if-feature (:and :sbcl :qvm-intrinsics :qvm-avx2))
+               (:file "impl/prefetch-intrinsics" :if-feature (:and :sbcl :x86-64 :qvm-intrinsics))
                (:file "impl/lispworks" :if-feature :lispworks)
                (:file "utilities")
                (:file "floats")
