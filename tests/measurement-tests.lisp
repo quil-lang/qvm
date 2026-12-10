@@ -313,3 +313,143 @@
       (setf (aref v i) (qvm:cflonum (/ (1+ (mod (* i 7919) 1009)) 1009.0d0))))
     (let ((sum (qvm::psum #'qvm:probability v)))
       (is (loop :repeat 20 :always (= sum (qvm::psum #'qvm:probability v)))))))
+
+(defun program-qvm (program &optional (num-qubits (cl-quil:qubits-needed program)))
+  "Make a pure-state QVM of NUM-QUBITS qubits with the memory that PROGRAM declares, and load PROGRAM into it."
+  (let ((qvm (qvm:make-qvm num-qubits
+                           :classical-memory-model
+                           (qvm::memory-descriptors-to-qvm-memory-model
+                            (quil:parsed-program-memory-definitions program)))))
+    (qvm:load-program qvm program)
+    qvm))
+
+(defun step-program (qvm)
+  "Execute the program loaded into QVM one instruction at a time, as a debugger does."
+  (loop :until (>= (qvm::pc qvm) (qvm::loaded-program-length qvm))
+        :do (qvm:transition qvm (qvm::current-instruction qvm)))
+  qvm)
+
+(defun collapsed-wavefunction (wavefunction qubits bits)
+  "Return the wavefunction that WAVEFUNCTION collapses to when its QUBITS are measured one at a time with the results BITS."
+  (let* ((wf (copy-seq wavefunction))
+         (state (make-instance 'qvm:pure-state :num-qubits (qvm::wavefunction-qubits wf)
+                                               :amplitudes wf)))
+    (loop :for q :in qubits
+          :for b :in bits
+          :do (qvm::force-measurement b q state (qvm::wavefunction-excited-state-probability wf q)))
+    wf))
+
+(deftest test-measure-chains-collapse-like-single-measurements ()
+  "Running a chain of measurements leaves the state that measuring its qubits one at a time with the same results does."
+  (let ((program (with-output-to-quil
+                   "DECLARE ro BIT[3]"
+                   "MEASURE 3 ro[0]"
+                   "MEASURE 1"
+                   "MEASURE 3 ro[1]"
+                   "MEASURE 0 ro[2]")))
+    (with-execution-modes (:interpret :compile)
+      (dotimes (trial 10)
+        (let* ((qvm (program-qvm program 5))
+               (wf (qvm::amplitudes qvm)))
+          (qvm::randomize-wavefunction wf)
+          (let ((before (copy-seq wf)))
+            (qvm:run qvm)
+            (let ((b3 (qvm:memory-ref qvm "ro" 0))
+                  (b1 (round (qvm::wavefunction-excited-state-probability wf 1)))
+                  (b0 (qvm:memory-ref qvm "ro" 2)))
+              (is (= b3 (qvm:memory-ref qvm "ro" 1)))
+              (is (every #'cflonum= wf (collapsed-wavefunction before '(3 1 3 0) (list b3 b1 b3 b0)))))))))))
+
+(deftest test-measure-chain-statistics ()
+  "The results of a chain of measurements are distributed as the joint results of measuring its qubits."
+  (let* ((probabilities '(0.05d0 0.1d0 0.15d0 0.2d0 0.0d0 0.25d0 0.15d0 0.1d0))
+         (qvm (program-qvm (with-output-to-quil
+                             "DECLARE ro BIT[2]"
+                             "MEASURE 2 ro[0]"
+                             "MEASURE 0 ro[1]")
+                           3))
+         (trials 20000))
+    (with-execution-modes (:interpret)
+      (let ((counts (make-array 4 :initial-element 0)))
+        (qvm:with-random-state ((qvm:seeded-random-state 2020))
+          (dotimes (trial trials)
+            (loop :for p :in probabilities
+                  :for k :from 0
+                  :do (setf (aref (qvm::amplitudes qvm) k)
+                            (qvm:cflonum (* (sqrt p) (cis (float k 1.0d0))))))
+            (qvm:run qvm)
+            (incf (aref counts (+ (* 2 (qvm:memory-ref qvm "ro" 0))
+                                  (qvm:memory-ref qvm "ro" 1))))))
+        (loop :for (b2 b0) :in '((0 0) (0 1) (1 0) (1 1))
+              :for expected := (loop :for p :in probabilities
+                                     :for k :from 0
+                                     :when (and (= b2 (ldb (byte 1 2) k))
+                                                (= b0 (ldb (byte 1 0) k)))
+                                       :sum p)
+              :do (is (< (abs (- expected (/ (aref counts (+ (* 2 b2) b0)) trials)))
+                         0.015)))))))
+
+(deftest test-measure-chains-store-results-in-order ()
+  "A chain of measurements stores its results in the order of its instructions, as executing them one at a time does."
+  (let ((program (with-output-to-quil
+                   "DECLARE ro BIT[4]"
+                   "DECLARE alias BIT[2] SHARING ro OFFSET 2 BIT"
+                   "DECLARE int INTEGER[2]"
+                   "X 0"
+                   "X 3"
+                   "MEASURE 0 ro[2]"
+                   "MEASURE 1 alias[0]"
+                   "MEASURE 3 alias[1]"
+                   "MEASURE 1 ro[3]"
+                   "MEASURE 3 int[1]"
+                   "MEASURE 0 ro[0]"
+                   "MEASURE 2")))
+    (flet ((memory (qvm)
+             (list (loop :for k :below 4 :collect (qvm:memory-ref qvm "ro" k))
+                   (loop :for k :below 2 :collect (qvm:memory-ref qvm "int" k)))))
+      (with-execution-modes (:interpret :compile)
+        (let ((chained (qvm:run (program-qvm program)))
+              (stepped (step-program (program-qvm program))))
+          (is (equal '((1 0 0 0) (0 1)) (memory chained)))
+          (is (equal (memory stepped) (memory chained))))))))
+
+(deftest test-measure-chains-entered-by-jumps ()
+  "Jumping into the middle of a chain of measurements makes only the measurements after the jump."
+  (with-execution-modes (:interpret :compile)
+    (let ((qvm (qvm:run (program-qvm (with-output-to-quil
+                                       "DECLARE ro BIT[3]"
+                                       "H 0"
+                                       "X 1"
+                                       "X 2"
+                                       "JUMP @middle"
+                                       "MEASURE 0 ro[0]"
+                                       "LABEL @middle"
+                                       "MEASURE 1 ro[1]"
+                                       "MEASURE 2 ro[2]")))))
+      (is (equal '(0 1 1) (loop :for k :below 3 :collect (qvm:memory-ref qvm "ro" k))))
+      (is (double-float= 0.5d0 (qvm::wavefunction-excited-state-probability (qvm::amplitudes qvm) 0))))))
+
+(deftest test-measure-chain-errors ()
+  "If a measurement in a chain can't store its result, the measurements up to and including it have been made, as when executing them one at a time."
+  (with-execution-modes (:interpret)
+    (let ((qvm (program-qvm (with-output-to-quil
+                              "DECLARE ro BIT[2]"
+                              "H 0"
+                              "H 1"
+                              "H 2"
+                              "MEASURE 0 ro[0]"
+                              "MEASURE 1 ro[2]"
+                              "MEASURE 2 ro[1]"))))
+      (signals qvm::memory-index-out-of-bounds (qvm:run qvm))
+      (is (= 5 (qvm::pc qvm)))
+      (let ((wf (qvm::amplitudes qvm)))
+        (is (double-float= (qvm:memory-ref qvm "ro" 0) (qvm::wavefunction-excited-state-probability wf 0)))
+        (is (member (qvm::wavefunction-excited-state-probability wf 1) '(0 1) :test #'double-float=))
+        (is (double-float= 0.5d0 (qvm::wavefunction-excited-state-probability wf 2)))))))
+
+(deftest test-stepping-through-measurements ()
+  "Executing a measurement with TRANSITION, as a debugger does, measures only its qubit, even if more measurements follow it."
+  (let ((qvm (program-qvm (with-output-to-quil "H 0" "H 1" "MEASURE 0" "MEASURE 1"))))
+    (loop :repeat 3 :do (qvm:transition qvm (qvm::current-instruction qvm)))
+    (is (= 3 (qvm::pc qvm)))
+    (is (double-float= 0.5d0 (qvm::wavefunction-excited-state-probability (qvm::amplitudes qvm) 1)))))

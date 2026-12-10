@@ -168,6 +168,10 @@
                                 :classical-memory-model
                                 classical-memory-model)))
 
+(defun measure-chains-p (qvm)
+  "Does the QVM execute chains of consecutive measurements together when it runs a program? Only a plain PURE-STATE-QVM does. Other QVMs may measure differently, or have methods on TRANSITION that must run for every measurement, such as ones that apply readout noise."
+  (eq (class-of qvm) (find-class 'pure-state-qvm)))
+
 (defmethod compile-loaded-program ((qvm pure-state-qvm))
   ;; Compiled gates don't consult SUPEROPERATOR-DEFINITIONS, so
   ;; programs that may be subject to superoperators are interpreted.
@@ -177,8 +181,17 @@
       (setf (program qvm) (quil::fuse-gates-in-executable-code (program qvm))))
     (when *compile-measure-chains*
       (setf (program qvm) (compile-measure-chains (program qvm) (number-of-qubits qvm))))
+    ;; Chains of measurements are left alone, so that RUN can execute
+    ;; them together.
     (setf (program qvm)
-          (map 'vector (lambda (isn) (compile-instruction qvm isn)) (program qvm)))
+          (let ((code (program qvm))
+                (chains-p (measure-chains-p qvm)))
+            (coerce (loop :for isn :across code
+                          :for k :from 0
+                          :collect (if (and chains-p (measure-chain-member-p code k))
+                                       isn
+                                       (compile-instruction qvm isn)))
+                    'vector)))
     (setf (program-compiled-p qvm) t))
   qvm)
 
