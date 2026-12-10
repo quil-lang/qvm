@@ -106,58 +106,16 @@ First generate a uniformly sampled random number r in [0,1]. Next, find j such t
 (defgeneric apply-gate-to-state (gate state qubits &rest parameters)
   (:documentation "Apply a gate GATE to the state STATE on the sub-Hilbert space defined by the NAT-TUPLE of qubit indexes QUBITS. PARAMETERS is a list of numeric parameters passed to a dynamic gate.")
   
-  (:method ((gate quil:simple-gate) (state pure-state) qubits &rest parameters)
-    (assert (null parameters) (parameters) "Parameters don't make sense for simple gates.")
-    (apply-matrix-operator
-     (magicl-matrix-to-quantum-operator (quil:gate-matrix gate))
-     (state-elements state)
-     (apply #'nat-tuple qubits)))
-  
-  (:method ((gate quil:parameterized-gate) (state pure-state) qubits &rest parameters)
-    (apply-matrix-operator
-     (magicl-matrix-to-quantum-operator
-      (apply #'quil:gate-matrix gate parameters))
-     (state-elements state)
-     (apply #'nat-tuple qubits)))
-
-  (:method ((gate quil:sequence-gate) (state pure-state) qubits &rest parameters)
-    ;; TODO: We should another option for execution here would be to
-    ;; apply each gate of the sequence one-by-one. It may be that a
-    ;; relatively complex sequence gate would create a matrix that is
-    ;; far too large to handle.
-    (apply-matrix-operator
-     (magicl-matrix-to-quantum-operator
-      (apply #'quil:gate-matrix gate parameters))
-     (state-elements state)
-     (apply #'nat-tuple qubits)))
-  
-  (:method ((gate quil:permutation-gate) (state pure-state) qubits &rest parameters)
-    (assert (null parameters) (parameters) "Parameters don't make sense for simple gates.")
-    (apply-matrix-operator
-     (magicl-matrix-to-quantum-operator (quil:gate-matrix gate))
-     (state-elements state)
-     (apply #'nat-tuple qubits)))
-  
-  (:method ((gate quil:controlled-gate) (state pure-state) qubits &rest parameters)
-    (apply-matrix-operator
-     (magicl-matrix-to-quantum-operator
-      (apply #'quil:gate-matrix gate parameters))
-     (state-elements state)
-     (apply #'nat-tuple qubits)))
-  
-  (:method ((gate quil:forked-gate) (state pure-state) qubits &rest parameters)
-    (apply-matrix-operator
-     (magicl-matrix-to-quantum-operator
-      (apply #'quil:gate-matrix gate parameters))
-     (state-elements state)
-     (apply #'nat-tuple qubits)))
-  
-  (:method ((gate quil:dagger-gate) (state pure-state) qubits &rest parameters)
-    (apply-matrix-operator
-     (magicl-matrix-to-quantum-operator
-      (apply #'quil:gate-matrix gate parameters))
-     (state-elements state)
-     (apply #'nat-tuple qubits)))
+  ;; Gates of all kinds, including those with modifiers, are applied
+  ;; to pure states according to the plans of their matrices.
+  ;;
+  ;; TODO: A SEQUENCE-GATE could also be applied one gate of its
+  ;; sequence at a time. A relatively complex sequence gate may have a
+  ;; matrix that is far too large to handle.
+  (:method ((gate quil:gate) (state pure-state) qubits &rest parameters)
+    (apply-operator-plan (gate-operator-plan gate parameters)
+                         (state-elements state)
+                         (apply #'nat-tuple qubits)))
   
   (:method ((gate compiled-matrix-gate-application) 
             (state pure-state) qubits &rest parameters)

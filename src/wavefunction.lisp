@@ -360,6 +360,197 @@ up to amplitude ordering."
   (check-matrix-operator-arguments matrix wavefunction qubits)
   (%apply-matrix-operator matrix wavefunction qubits))
 
+
+;;;; Operator plans
+
+;;; Most gates have sparse matrices. Their structure lets them be
+;;; applied with much less work than a dense matrix multiplication,
+;;; which is especially important for gates on more than one qubit.
+;;; Since the structure doesn't depend on the qubits a gate is applied
+;;; to, it's determined once per gate, and recorded in a plan.
+
+(defstruct (operator-plan (:constructor %make-operator-plan)
+                          (:copier nil)
+                          (:predicate nil))
+  "A plan for applying the quantum operator MATRIX, depending on its KIND:
+
+    :IDENTITY    MATRIX is the identity, so nothing needs to be done.
+
+    :MONOMIAL    MATRIX has one nonzero entry in each row and column. It is represented by the CYCLE-LENGTHS, CYCLE-ELEMENTS, CYCLE-FACTORS and UNIT-FACTORS-P arguments of APPLY-MONOMIAL-OPERATOR.
+
+    :CONTROLLED  MATRIX is the identity on the basis states in which one of the bits CONTROL-BITS of its indexes is zero, and TARGET-MATRIX on the others. Bit J of the indexes of TARGET-MATRIX is bit (NAT-TUPLE-REF TARGET-BITS J) of those of MATRIX.
+
+    :DENSE       MATRIX is applied as it is.
+
+A plan is never modified, so it may be shared by several threads."
+  (matrix nil :type quantum-operator :read-only t)
+  (kind ':dense :type (member :identity :monomial :controlled :dense) :read-only t)
+  (cycle-lengths nil :type (or null (simple-array alexandria:array-index (*))) :read-only t)
+  (cycle-elements nil :type (or null (simple-array alexandria:array-index (*))) :read-only t)
+  (cycle-factors nil :type (or null quantum-state) :read-only t)
+  (unit-factors-p nil :type boolean :read-only t)
+  (control-bits 0 :type alexandria:non-negative-fixnum :read-only t)
+  (target-bits nil :type (or null nat-tuple) :read-only t)
+  (target-matrix nil :type (or null quantum-operator) :read-only t))
+
+(defun monomial-operator-plan (matrix)
+  "Return a plan of kind :MONOMIAL or :IDENTITY for the quantum operator MATRIX if it has exactly one nonzero entry in each row and column, and NIL otherwise."
+  (declare (type quantum-operator matrix)
+           (optimize (safety 1)))
+  (let* ((size (array-dimension matrix 0))
+         ;; The row of the nonzero entry of each column, or -1.
+         (image (make-array size :element-type 'fixnum :initial-element -1))
+         (row-used (make-array size :element-type 'bit :initial-element 0)))
+    (declare (type alexandria:array-length size)
+             (dynamic-extent image row-used))
+    (dotimes (col size)
+      (dotimes (row size)
+        (unless (zerop (aref matrix row col))
+          (when (or (/= -1 (aref image col))
+                    (= 1 (sbit row-used row)))
+            (return-from monomial-operator-plan nil))
+          (setf (aref image col) row
+                (sbit row-used row) 1)))
+      (when (= -1 (aref image col))
+        (return-from monomial-operator-plan nil)))
+    ;; IMAGE is a permutation. Collect its cycles, leaving out the
+    ;; basis states that MATRIX doesn't change.
+    (let ((visited (make-array size :element-type 'bit :initial-element 0))
+          (lengths (make-array size :element-type 'alexandria:array-index :initial-element 0))
+          (elements (make-array size :element-type 'alexandria:array-index :initial-element 0))
+          (factors (make-array size :element-type 'cflonum :initial-element (cflonum 0)))
+          (num-cycles 0)
+          (num-elements 0))
+      (declare (dynamic-extent visited lengths elements factors)
+               (type alexandria:array-index num-cycles num-elements))
+      (dotimes (start size)
+        (cond
+          ((= 1 (sbit visited start)))
+          ((and (= start (aref image start))
+                (= (cflonum 1) (aref matrix start start)))
+           (setf (sbit visited start) 1))
+          (t
+           (loop :for i :of-type alexandria:array-index := start :then (aref image i)
+                 :do (setf (sbit visited i) 1
+                           (aref elements num-elements) i
+                           (aref factors num-elements) (aref matrix (aref image i) i))
+                     (incf num-elements)
+                     (incf (aref lengths num-cycles))
+                 :until (= start (aref image i)))
+           (incf num-cycles))))
+      (if (zerop num-cycles)
+          (%make-operator-plan :matrix matrix :kind ':identity)
+          (%make-operator-plan
+           :matrix matrix
+           :kind ':monomial
+           :cycle-lengths (subseq lengths 0 num-cycles)
+           :cycle-elements (subseq elements 0 num-elements)
+           :cycle-factors (subseq factors 0 num-elements)
+           :unit-factors-p (loop :for i :below num-elements
+                                 :always (= (cflonum 1) (aref factors i))))))))
+
+(defun controlled-operator-plan (matrix)
+  "Return a plan of kind :CONTROLLED for the quantum operator MATRIX if it is the identity on the basis states in which some of the bits of its indexes are zero, and the other bits are at most three, and NIL otherwise."
+  (declare (type quantum-operator matrix)
+           (optimize (safety 1)))
+  (let* ((size (array-dimension matrix 0))
+         (num-bits (1- (integer-length size)))
+         (control-bits 0))
+    (declare (type alexandria:array-length size)
+             (type nat-tuple-cardinality num-bits)
+             (type alexandria:non-negative-fixnum control-bits))
+    (flet ((identity-where-zero-p (bit)
+             ;; Are the rows and columns of the indexes whose bit BIT
+             ;; is zero those of the identity?
+             (dotimes (i size t)
+               (unless (logbitp bit i)
+                 (dotimes (j size)
+                   (let ((delta (if (= i j) (cflonum 1) (cflonum 0))))
+                     (unless (and (= delta (aref matrix i j))
+                                  (= delta (aref matrix j i)))
+                       (return-from identity-where-zero-p nil))))))))
+      (dotimes (bit num-bits)
+        (when (identity-where-zero-p bit)
+          (setf control-bits (logior control-bits (ash 1 bit))))))
+    (let ((target-bits (loop :for bit :below num-bits
+                             :unless (logbitp bit control-bits)
+                               :collect bit)))
+      (when (and (plusp control-bits)
+                 (<= 1 (length target-bits) 3))
+        (flet ((index (target-index)
+                 ;; The index of MATRIX whose control bits are one,
+                 ;; and whose target bits are those of TARGET-INDEX.
+                 (loop :with index := control-bits
+                       :for bit :in target-bits
+                       :for j :from 0
+                       :when (logbitp j target-index)
+                         :do (setf index (logior index (ash 1 bit)))
+                       :finally (return index))))
+          (let* ((target-size (expt 2 (length target-bits)))
+                 (target-matrix (make-matrix target-size)))
+            (dotimes (row target-size)
+              (dotimes (col target-size)
+                (setf (aref target-matrix row col)
+                      (aref matrix (index row) (index col)))))
+            (%make-operator-plan :matrix matrix
+                                 :kind ':controlled
+                                 :control-bits control-bits
+                                 :target-bits (coerce target-bits 'nat-tuple)
+                                 :target-matrix target-matrix)))))))
+
+(defun plan-operator (matrix)
+  "Make an OPERATOR-PLAN for the quantum operator MATRIX, which must not be modified afterwards."
+  (declare (optimize (safety 1)))
+  (check-type matrix quantum-operator)
+  (let ((size (array-dimension matrix 0)))
+    (assert (and (= size (array-dimension matrix 1))
+                 (power-of-two-p size))
+            (matrix)
+            "The operator isn't a square matrix whose size is a power of two."))
+  (or (monomial-operator-plan matrix)
+      (controlled-operator-plan matrix)
+      (%make-operator-plan :matrix matrix :kind ':dense)))
+
+(defun apply-operator-plan (plan wavefunction qubits)
+  "Apply the operator planned by the OPERATOR-PLAN PLAN to the amplitudes of WAVEFUNCTION specified by the qubits QUBITS (a NAT-TUPLE), as APPLY-MATRIX-OPERATOR would apply the plan's matrix."
+  (declare (type operator-plan plan)
+           (type quantum-state wavefunction)
+           (type nat-tuple qubits))
+  (let ((matrix (operator-plan-matrix plan)))
+    (check-matrix-operator-arguments matrix wavefunction qubits)
+    (if (null *available-kernels*)
+        (%apply-matrix-operator matrix wavefunction qubits)
+        (ecase (operator-plan-kind plan)
+          ((:identity)
+           nil)
+          ((:monomial)
+           (apply-monomial-operator wavefunction
+                                    qubits
+                                    (operator-plan-cycle-lengths plan)
+                                    (operator-plan-cycle-elements plan)
+                                    (operator-plan-cycle-factors plan)
+                                    (operator-plan-unit-factors-p plan)))
+          ((:controlled)
+           (let* ((targets (operator-plan-target-bits plan))
+                  (target-matrix (operator-plan-target-matrix plan))
+                  (mask (index-address-offset (1- (expt 2 (nat-tuple-cardinality qubits))) qubits))
+                  (fixed (index-address-offset (operator-plan-control-bits plan) qubits)))
+             (flet ((target (j)
+                      (nat-tuple-ref qubits (nat-tuple-ref targets j))))
+               (ecase (nat-tuple-cardinality targets)
+                 ((1) (apply-1q-operator target-matrix wavefunction
+                                         (target 0)
+                                         mask fixed))
+                 ((2) (apply-2q-operator target-matrix wavefunction
+                                         (target 0) (target 1)
+                                         mask fixed))
+                 ((3) (apply-3q-operator target-matrix wavefunction
+                                         (target 0) (target 1) (target 2)
+                                         mask fixed))))))
+          ((:dense)
+           (%apply-matrix-operator matrix wavefunction qubits)))))
+  wavefunction)
+
 (declaim (ftype (function (quantum-state) (flonum 0)) %serial-norm))
 (defun-inlinable %serial-norm (wavefunction)
   (loop :with s :of-type flonum := (flonum 0)

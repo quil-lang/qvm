@@ -128,3 +128,28 @@
       ;; leaving q2 in the one state.
       (is (every #'cflonum= (map 'list #'qvm::probability (qvm::amplitudes (run-program 3 p-second-branch)))
                  (list 0 0 0 0 0 0 0 1))))))
+
+(deftest test-modified-gates-match-their-matrices ()
+  "Gates with modifiers are applied like their matrices, on any qubits."
+  (let ((*random-state* (sb-ext:seed-random-state 1618)))
+    (dolist (gate '("CONTROLLED RX(0.3) 3 1"
+                    "CONTROLLED CONTROLLED RY(1.1) 0 4 2"
+                    "DAGGER CONTROLLED H 2 0"
+                    "CONTROLLED PHASE(0.7) 1 4"
+                    "CONTROLLED SWAP 2 0 3"
+                    "CONTROLLED ISWAP 3 4 0"
+                    "CONTROLLED CONTROLLED CONTROLLED X 4 1 3 0"
+                    "CONTROLLED CONTROLLED CONTROLLED RZ(0.2) 1 0 4 2"
+                    "FORKED RZ(0.2, 0.9) 4 1"
+                    "FORKED FORKED RX(0.1, 0.2, 0.3, 0.4) 0 2 1"
+                    "CONTROLLED DAGGER FORKED RX(0.1, 0.5) 1 3 0"
+                    "DAGGER FORKED CONTROLLED RY(0.6, 1.3) 2 4 3"))
+      (let ((program (quil:parse-quil gate))
+            (start (random-state-vector 5)))
+        (with-execution-modes (:interpret :interpret-no-kernel)
+          (let ((qvm (make-qvm 5)))
+            (load-program qvm program)
+            (setf (qvm::amplitudes qvm) (copy-seq start))
+            (run qvm)
+            (is (> 1d-12 (max-difference (reference-run-gates program start)
+                                         (qvm::amplitudes qvm))))))))))

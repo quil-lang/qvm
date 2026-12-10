@@ -5,11 +5,12 @@
 (in-package #:qvm)
 
 ;;; This file provides "kernels": gate application functions which
-;;; are specialized to the number of qubits of a dense operator.
-;;; They're faster than the general methods of the QVM. On quantum
-;;; states of fewer than *QUBITS-REQUIRED-FOR-PARALLELIZATION* qubits,
-;;; kernels run serially; on larger ones, they divide their work among
-;;; the workers of LPARALLEL:*KERNEL*.
+;;; are specialized either to the number of qubits of a dense
+;;; operator, or to the structure of a sparse one. They're faster than
+;;; the general methods of the QVM. On quantum states of fewer than
+;;; *QUBITS-REQUIRED-FOR-PARALLELIZATION* qubits, kernels run serially;
+;;; on larger ones, they divide their work among the workers of
+;;; LPARALLEL:*KERNEL*.
 ;;;
 ;;; Note that kernels are not at all necessary in the QVM. The more
 ;;; general function APPLY-OPERATOR is capable of working with any
@@ -42,20 +43,21 @@
             mask (logand mask (1- mask)))))
   index)
 
-(defmacro do-amplitude-groups ((address mask start end) &body body)
-  "Execute BODY for each of the groups of amplitudes from the START'th (inclusive) to the END'th (exclusive) whose addresses differ in the bits of the non-negative integer MASK, with ADDRESS bound to the base address of each group."
-  (alexandria:with-gensyms (m)
+(defmacro do-amplitude-groups ((address mask start end &optional (fixed 0)) &body body)
+  "Execute BODY for each of the groups of amplitudes from the START'th (inclusive) to the END'th (exclusive) whose addresses differ in the bits of the non-negative integer MASK. ADDRESS is bound to the base address of each group, with the bits of FIXED, which must also be bits of MASK, set."
+  (alexandria:with-gensyms (m f)
     (alexandria:once-only (start end)
       `(let* ((,m ,mask)
-              (,address (group-base-address ,start ,m)))
-         (declare (type alexandria:non-negative-fixnum ,m ,address))
+              (,f ,fixed)
+              (,address (logior ,f (group-base-address ,start ,m))))
+         (declare (type alexandria:non-negative-fixnum ,m ,f ,address))
          (loop :repeat (- ,end ,start) :do
            (progn ,@body)
            ;; Setting the bits of the mask makes the increment carry
            ;; over them to the next base address.
-           (setf ,address (logandc2 (the alexandria:non-negative-fixnum
-                                         (1+ (logior ,address ,m)))
-                                    ,m)))))))
+           (setf ,address (logior ,f (logandc2 (the alexandria:non-negative-fixnum
+                                                     (1+ (logior ,address ,m)))
+                                               ,m))))))))
 
 (declaim (inline parallel-pieces))
 (defun parallel-pieces (wavefunction)
@@ -93,15 +95,29 @@ BODY appears twice in the expansion, so that the serial case doesn't allocate a 
              ,@body))
        nil)))
 
+(declaim (inline index-address-offset))
+(defun index-address-offset (index qubits)
+  "Return the offset, from the base address of its group, of the amplitude that an operator on the qubits QUBITS (a NAT-TUPLE) indexes by INDEX in its matrix: the sum of 2^Q over the qubits Q whose bits are one in INDEX. (Bit J of INDEX is that of the qubit (NAT-TUPLE-REF QUBITS J).)"
+  (declare (type alexandria:non-negative-fixnum index)
+           (type nat-tuple qubits)
+           #.*optimize-dangerously-fast*)
+  (let ((offset 0))
+    (declare (type alexandria:non-negative-fixnum offset))
+    (dotimes (j (nat-tuple-cardinality qubits) offset)
+      (when (logbitp j index)
+        (setf offset (logior offset (ash 1 (nat-tuple-ref qubits j))))))))
+
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;; Dense Kernels ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (defmacro define-matrix-kernel (name num-qubits)
   "Define a function named NAME which has the lambda list
 
-    (OP WF Q0 ... Qn-1)
+    (OP WF Q0 ... Qn-1 &OPTIONAL MASK FIXED)
 
 which applies the gate OP (represented as a QUANTUM-OPERATOR) to the wavefunction WF (represented as a QUANTUM-STATE) with qubits Q0 ... Qn-1, where N = NUM-QUBITS, and Q0 corresponds to the least significant bit of the indexes of OP.
+
+OP is applied to the groups of amplitudes whose addresses differ in the bits of MASK (by default, those of Q0 ... Qn-1), and whose base addresses have the bits of FIXED (by default, none) set. For example, adding 2^C to both MASK and FIXED applies OP wherever the qubit C is one.
 
 This function mutates WF and is unsafe.
 "
@@ -119,8 +135,10 @@ This function mutates WF and is unsafe.
          (entries (loop :for row :below size
                         :collect (loop :for col :below size
                                        :collect (alexandria:format-symbol nil "M~D-~D" row col)))))
-    `(defun ,name (op wf ,@qubits)
-       ,(format nil "Apply a ~D-qubit~:P operator OP to the wavefunction WF on qubits ~{~A~^, ~}.
+    `(defun ,name (op wf ,@qubits
+                   &optional (mask (logior ,@(loop :for qubit :in qubits :collect `(ash 1 ,qubit))))
+                             (fixed 0))
+       ,(format nil "Apply a ~D-qubit~:P operator OP to the wavefunction WF on qubits ~{~A~^, ~}. MASK and FIXED restrict the amplitudes it is applied to, as described in DEFINE-MATRIX-KERNEL.
 
 Note: This function is raw and unsafe. Pass bad data => get a crash."
                 num-qubits
@@ -128,13 +146,13 @@ Note: This function is raw and unsafe. Pass bad data => get a crash."
        (declare (type quantum-state wf)
                 (type quantum-operator op)
                 (type nat-tuple-element ,@qubits)
+                (type alexandria:non-negative-fixnum mask fixed)
                 ,*optimize-dangerously-fast*)
-       (let* (,@(loop :for qubit :in qubits
-                      :for qubit-bit :in qubit-bits
-                      :collect `(,qubit-bit (ash 1 ,qubit)))
-              (mask (logior ,@qubit-bits)))
-         (declare (type alexandria:non-negative-fixnum mask ,@qubit-bits))
-         (with-group-ranges (start end (ash (length wf) (- ,num-qubits))
+       (let ,(loop :for qubit :in qubits
+                   :for qubit-bit :in qubit-bits
+                   :collect `(,qubit-bit (ash 1 ,qubit)))
+         (declare (type alexandria:non-negative-fixnum ,@qubit-bits))
+         (with-group-ranges (start end (ash (length wf) (- (logcount mask)))
                              :pieces (parallel-pieces wf))
            ;; Load the matrix once per range of groups.
            (let ,(loop :for row :in entries
@@ -143,7 +161,7 @@ Note: This function is raw and unsafe. Pass bad data => get a crash."
                                      :for c :from 0
                                      :collect `(,entry (aref op ,r ,c))))
              (declare (type cflonum ,@(apply #'append entries)))
-             (do-amplitude-groups (address mask start end)
+             (do-amplitude-groups (address mask start end fixed)
                (let ,(loop :for i :below size
                            :for amplitude-index :in amplitude-indexes
                            :collect `(,amplitude-index
@@ -290,11 +308,11 @@ Note: This function is raw and unsafe. Pass bad data => get a crash."
 (progn
   (define-matrix-kernel portable-apply-1q-operator 1)
 
-  (defun apply-1q-operator (op wf q0)
+  (defun apply-1q-operator (op wf q0 &optional (mask (ash 1 q0)) (fixed 0))
     "Apply a 1-qubit operator OP to the wavefunction WF on qubit Q0, as described in DEFINE-MATRIX-KERNEL, with the AVX2 kernel if possible."
-    (if *avx2-kernels*
+    (if (and *avx2-kernels* (= mask (ash 1 q0)))
         (avx2-apply-1q-operator op wf q0)
-        (portable-apply-1q-operator op wf q0))))
+        (portable-apply-1q-operator op wf q0 mask fixed))))
 
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;; Two Qubits ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -306,16 +324,121 @@ Note: This function is raw and unsafe. Pass bad data => get a crash."
 (progn
   (define-matrix-kernel portable-apply-2q-operator 2)
 
-  (defun apply-2q-operator (op wf q0 q1)
+  (defun apply-2q-operator (op wf q0 q1 &optional (mask (logior (ash 1 q0) (ash 1 q1))) (fixed 0))
     "Apply a 2-qubit operator OP to the wavefunction WF on qubits Q0, Q1, as described in DEFINE-MATRIX-KERNEL, with the AVX2 kernel if possible."
-    (if *avx2-kernels*
+    (if (and *avx2-kernels* (= mask (logior (ash 1 q0) (ash 1 q1))))
         (avx2-apply-2q-operator op wf q0 q1)
-        (portable-apply-2q-operator op wf q0 q1))))
+        (portable-apply-2q-operator op wf q0 q1 mask fixed))))
 
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;; More Qubits ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (define-matrix-kernel apply-3q-operator 3)
+
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;; Monomial Kernels ;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+;;; A monomial operator has exactly one nonzero entry in each row and
+;;; column of its matrix: it is a permutation matrix times a diagonal
+;;; one, like X, Y, Z, S, T, RZ, PHASE, CNOT, CZ, CPHASE, SWAP, ISWAP,
+;;; CCNOT and CSWAP. Applying one just moves amplitudes and multiplies
+;;; them by its entries, skipping those that it doesn't change.
+
+(defun apply-monomial-operator (wf qubits lengths elements factors unit-factors-p)
+  "Apply a monomial operator to the wavefunction WF on the qubits QUBITS (a NAT-TUPLE). The operator is represented by the cycles of its permutation, whose elements, which are indexes of the operator's matrix, are listed one cycle after another in the vector ELEMENTS. The vector LENGTHS has the lengths of the cycles. The amplitude of each element is multiplied by the corresponding entry of the vector FACTORS, and moved to the next element of its cycle, or to the first if it's the last one. (So a cycle of length one represents a diagonal entry.) If UNIT-FACTORS-P is true, all of the factors are one.
+
+The amplitudes of matrix indexes that aren't elements of cycles are unchanged.
+
+This function mutates WF and is unsafe."
+  (declare (type quantum-state wf factors)
+           (type nat-tuple qubits)
+           (type (simple-array alexandria:array-index (*)) lengths elements)
+           #.*optimize-dangerously-fast*)
+  (let ((mask (index-address-offset (1- (ash 1 (nat-tuple-cardinality qubits))) qubits))
+        (count (ash (length wf) (- (nat-tuple-cardinality qubits))))
+        (pieces (parallel-pieces wf))
+        (size (length elements)))
+    (declare (type alexandria:non-negative-fixnum mask count size))
+    (flet ((offset (i)
+             (index-address-offset (aref elements i) qubits)))
+      (declare (inline offset))
+      (cond
+        ((zerop size)
+         nil)
+        ;; One diagonal entry, as in Z, S, T, PHASE, CZ and CPHASE.
+        ((= 1 size)
+         (let ((o0 (offset 0)))
+           (declare (type alexandria:non-negative-fixnum o0))
+           (with-group-ranges (start end count :pieces pieces)
+             (let ((f0 (aref factors 0)))
+               (do-amplitude-groups (address mask start end)
+                 (let ((i0 (+ address o0)))
+                   (setf (aref wf i0) (* f0 (aref wf i0)))))))))
+        ;; Two diagonal entries, as in RZ.
+        ((and (= 2 size) (= 2 (length lengths)))
+         (let ((o0 (offset 0))
+               (o1 (offset 1)))
+           (declare (type alexandria:non-negative-fixnum o0 o1))
+           (with-group-ranges (start end count :pieces pieces)
+             (let ((f0 (aref factors 0))
+                   (f1 (aref factors 1)))
+               (do-amplitude-groups (address mask start end)
+                 (let ((i0 (+ address o0))
+                       (i1 (+ address o1)))
+                   (setf (aref wf i0) (* f0 (aref wf i0))
+                         (aref wf i1) (* f1 (aref wf i1)))))))))
+        ;; A transposition, as in X, CNOT, SWAP and CCNOT, or one with
+        ;; phases, as in Y and ISWAP.
+        ((and (= 2 size) (= 1 (length lengths)))
+         (let ((o0 (offset 0))
+               (o1 (offset 1)))
+           (declare (type alexandria:non-negative-fixnum o0 o1))
+           (if unit-factors-p
+               (with-group-ranges (start end count :pieces pieces)
+                 (do-amplitude-groups (address mask start end)
+                   (rotatef (aref wf (+ address o0)) (aref wf (+ address o1)))))
+               (with-group-ranges (start end count :pieces pieces)
+                 (let ((f0 (aref factors 0))
+                       (f1 (aref factors 1)))
+                   (do-amplitude-groups (address mask start end)
+                     (let* ((i0 (+ address o0))
+                            (i1 (+ address o1))
+                            (a0 (aref wf i0))
+                            (a1 (aref wf i1)))
+                       (setf (aref wf i1) (* f0 a0)
+                             (aref wf i0) (* f1 a1)))))))))
+        ;; Anything else.
+        (t
+         (let ((offsets (make-array size :element-type 'alexandria:non-negative-fixnum)))
+           ;; The workers are done with OFFSETS when WITH-GROUP-RANGES
+           ;; returns.
+           (declare (dynamic-extent offsets))
+           (dotimes (i size)
+             (setf (aref offsets i) (offset i)))
+           (with-group-ranges (start end count :pieces pieces)
+             (do-amplitude-groups (address mask start end)
+               (let ((first 0))
+                 (declare (type alexandria:array-index first))
+                 (loop :for length :of-type alexandria:array-index :across lengths :do
+                   (let* ((last (+ first length -1))
+                          (carry (aref wf (+ address (aref offsets last)))))
+                     (declare (type alexandria:array-index last)
+                              (type cflonum carry))
+                     ;; Move the amplitudes along the cycle backwards,
+                     ;; so that each is read before it's overwritten.
+                     (loop :for i :of-type alexandria:array-index :from last :above first :do
+                       (let ((amplitude (aref wf (+ address (aref offsets (1- i))))))
+                         (declare (type cflonum amplitude))
+                         (setf (aref wf (+ address (aref offsets i)))
+                               (if unit-factors-p
+                                   amplitude
+                                   (* (aref factors (1- i)) amplitude)))))
+                     (setf (aref wf (+ address (aref offsets first)))
+                           (if unit-factors-p
+                               carry
+                               (* (aref factors last) carry)))
+                     (setf first (1+ last)))))))))))
+    wf))
 
 
 ;;;;;;;;;;;;;;;;;;;;;;;;; Available Kernels ;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -324,9 +447,9 @@ Note: This function is raw and unsafe. Pass bad data => get a crash."
   (list (cons 1 'apply-1q-operator)
         (cons 2 'apply-2q-operator)
         (cons 3 'apply-3q-operator))
-  "An association list of kernels for dense operators. The keys are integers representing number of qubits, and values are symbols designating function names corresponding to an operator whose lambda list is that described in DEFINE-MATRIX-KERNEL.
+  "An association list of kernels for dense operators. The keys are integers representing number of qubits, and values are symbols designating function names corresponding to an operator whose lambda list is that described in DEFINE-MATRIX-KERNEL (without the optional arguments).
 
-If this is NIL, the general function APPLY-OPERATOR applies every operator.")
+If this is NIL, no kernels are used at all, not even those for operators with special structure: the general function APPLY-OPERATOR applies every operator.")
 
 (defun find-matrix-kernel (n)
   "Find a gate application kernel for a dense N-qubit operator."

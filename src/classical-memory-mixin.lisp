@@ -26,6 +26,9 @@
    (program :accessor program
             :initform #()
             :documentation "The program to be executed.")
+   (gate-application-plans :accessor gate-application-plans
+                           :initform nil
+                           :documentation "NIL, or a cons of a program and a vector of the plans that have been made for applying the gates of its instructions, by position. (See PLAN-GATE-APPLICATION.)")
    (wait-function :reader wait-function
                   :initarg :wait-function
                   :documentation "A unary function taking a QVM and implementing Quil's WAIT logic. (The default does nothing and just warns.)")

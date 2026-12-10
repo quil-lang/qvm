@@ -174,35 +174,137 @@ the specified QVM."
        (lambda (mref)
          (memory-ref qvm (quil:memory-ref-name mref) (quil:memory-ref-position mref))))))))
 
+(defun check-gate-application-arity (instr gate qubits)
+  "Signal an INVALID-INSTRUCTION-ENCOUNTERED error unless the gate application INSTR, which applies GATE, has as many qubits in the list QUBITS as GATE acts on."
+  (let ((given-qubits (length qubits))
+        (expected-qubits (1- (integer-length (quil:gate-dimension gate)))))
+    (unless (= given-qubits expected-qubits)
+      (error 'invalid-instruction-encountered
+             :instruction instr
+             :because (format nil "I attempted to apply the ~D-qubit gate to ~D qubit~:P"
+                              expected-qubits
+                              given-qubits)))))
+
+;;; Interpreting a gate application on a pure state needs the qubits
+;;; it acts on, as a NAT-TUPLE, and the plan for its operator, which
+;;; can be kept as long as the application, its gate and its
+;;; parameters stay the same. A QVM keeps the plans for the gate
+;;; applications of its program itself: a QVM is used by one thread at
+;;; a time, so that finding them takes no lock, however many QVMs run
+;;; at once.
+
+(defstruct (gate-application-plan (:constructor make-gate-application-plan
+                                      (gate parameters parameter-values qubits operator-plan))
+                                  (:copier nil)
+                                  (:predicate nil))
+  "What it takes to apply a gate application to a pure state: its QUBITS (a NAT-TUPLE), and the OPERATOR-PLAN of its operator if its parameters are constants, or else NIL. GATE, the list of PARAMETERS, and their constant PARAMETER-VALUES are those that the plan was made for. If the parameters aren't constant, MEMO may be a cons of the list of their values in the application's last execution, and the OPERATOR-PLAN for them."
+  (gate nil :read-only t)
+  (parameters nil :type list :read-only t)
+  (parameter-values nil :type list :read-only t)
+  (qubits nil :type nat-tuple :read-only t)
+  (operator-plan nil :type (or null operator-plan) :read-only t)
+  (memo nil :type list))
+
+(defun program-gate-application-plans (qvm)
+  "Return the vector of the GATE-APPLICATION-PLANs (or NILs) for the instructions of the program loaded into the QVM, by position, making a new one if another program was loaded since the last call."
+  (let ((program (program qvm))
+        (plans (gate-application-plans qvm)))
+    (if (and plans (eq program (car plans)))
+        (cdr plans)
+        (cdr (setf (gate-application-plans qvm)
+                   (cons program (make-array (length program) :initial-element nil)))))))
+
+(defun gate-application-plan-current-p (plan instr gate)
+  "Was the GATE-APPLICATION-PLAN PLAN made for the gate application INSTR as it is now, with the gate GATE?"
+  (let ((parameters (quil:application-parameters instr))
+        (arguments (quil:application-arguments instr))
+        (qubits (gate-application-plan-qubits plan)))
+    (and (eq gate (gate-application-plan-gate plan))
+         (eq parameters (gate-application-plan-parameters plan))
+         (or (null (gate-application-plan-operator-plan plan))
+             (loop :for parameter :in parameters
+                   :for value :in (gate-application-plan-parameter-values plan)
+                   :always (and (quil:is-constant parameter)
+                                (eql value (quil:constant-value parameter)))))
+         (= (length arguments) (nat-tuple-cardinality qubits))
+         ;; The tuple of qubits is in the opposite order.
+         (loop :for argument :in arguments
+               :for i :downfrom (1- (nat-tuple-cardinality qubits))
+               :always (and (typep argument 'quil:qubit)
+                            (= (quil:qubit-index argument) (nat-tuple-ref qubits i)))))))
+
+(defun plan-gate-application (qvm instr gate)
+  "Return a GATE-APPLICATION-PLAN for the gate application INSTR, which applies GATE, evaluating its parameters with respect to the QVM. If INSTR is the instruction at the QVM's program counter, the QVM keeps the plan."
+  (let* ((program (program qvm))
+         (pc (pc qvm))
+         (plans (and (typep pc 'alexandria:array-index)
+                     (< pc (length program))
+                     (eq instr (aref program pc))
+                     (program-gate-application-plans qvm)))
+         (plan (and plans (svref plans pc))))
+    (if (and plan (gate-application-plan-current-p plan instr gate))
+        plan
+        (let* ((parameters (quil:application-parameters instr))
+               (parameter-values (mapcar (lambda (p) (force-parameter p qvm)) parameters))
+               (qubits (mapcar #'quil:qubit-index (quil:application-arguments instr))))
+          (check-gate-application-arity instr gate qubits)
+          (let ((plan (make-gate-application-plan
+                       gate
+                       parameters
+                       parameter-values
+                       (apply #'nat-tuple qubits)
+                       (and (every #'quil:is-constant parameters)
+                            (gate-operator-plan gate parameter-values)))))
+            (when plans
+              (setf (svref plans pc) plan))
+            plan)))))
+
+(defun apply-gate-application-to-pure-state (qvm instr gate)
+  "Apply the gate application INSTR, which applies the QUIL:GATE GATE, to the PURE-STATE of the QVM."
+  (let* ((plan (plan-gate-application qvm instr gate))
+         (operator-plan
+           (or (gate-application-plan-operator-plan plan)
+               ;; The parameters depend on classical memory. Their
+               ;; values are often the same as the last time, as when
+               ;; a program is run many times.
+               (let ((parameter-values (mapcar (lambda (p) (force-parameter p qvm))
+                                               (quil:application-parameters instr)))
+                     (memo (gate-application-plan-memo plan)))
+                 (if (and memo (every #'eql parameter-values (car memo)))
+                     (cdr memo)
+                     (let ((operator-plan (gate-operator-plan gate parameter-values)))
+                       (setf (gate-application-plan-memo plan)
+                             (cons parameter-values operator-plan))
+                       operator-plan))))))
+    (apply-operator-plan operator-plan
+                         (state-elements (state qvm))
+                         (gate-application-plan-qubits plan))))
+
 (defmethod transition ((qvm base-qvm) (instr quil:gate-application))
   ;; Apply the GATE-APPLICATION INSTR to the QVM. This
   ;; GATE-APPLICATION can either be a superoperator if there are
   ;; SUPEROPERATOR-DEFINITIONS associated with the INSTR, or a QUIL
   ;; gate.
-  (let* ((gate   (pull-teeth-to-get-a-gate instr)) 
-         (params (mapcar #'(lambda (p) (force-parameter p qvm))
-                         (quil:application-parameters instr)))
-         (qubits (mapcar #'quil:qubit-index (quil:application-arguments instr)))
-         ;; If there are SUPEROPERATOR-DEFINITIONS for INSTR, apply
-         ;; those, else, apply the GATE. Superoperators are defined
-         ;; for named gates, so they don't apply to gates with
-         ;; modifiers like DAGGER.
-         (operator (or (and (quil:plain-operator-p (quil:application-operator instr))
-                            (gethash (list (quil:application-operator-root-name instr) qubits)
-                                     (superoperator-definitions qvm)))
-                       gate)))
-    ;; Do some error checking.
-    (let ((given-qubits (length qubits))
-          (expected-qubits (1- (integer-length (quil:gate-dimension gate)))))
-      (unless (= given-qubits expected-qubits)
-        (error 'invalid-instruction-encountered
-               :instruction instr
-               :because (format nil "I attempted to apply the ~D-qubit gate to ~D qubit~:P"
-                                expected-qubits
-                                given-qubits))))
-    (apply #'apply-gate-to-state operator (state qvm) qubits params)
-    (incf (pc qvm))
-    qvm))
+  (let ((gate (pull-teeth-to-get-a-gate instr)))
+    (if (and (typep (state qvm) 'pure-state)
+             (typep gate 'quil:gate)
+             (zerop (hash-table-count (superoperator-definitions qvm))))
+        (apply-gate-application-to-pure-state qvm instr gate)
+        (let* ((params (mapcar #'(lambda (p) (force-parameter p qvm))
+                               (quil:application-parameters instr)))
+               (qubits (mapcar #'quil:qubit-index (quil:application-arguments instr)))
+               ;; If there are SUPEROPERATOR-DEFINITIONS for INSTR,
+               ;; apply those, else, apply the GATE. Superoperators are
+               ;; defined for named gates, so they don't apply to gates
+               ;; with modifiers like DAGGER.
+               (operator (or (and (quil:plain-operator-p (quil:application-operator instr))
+                                  (gethash (list (quil:application-operator-root-name instr) qubits)
+                                           (superoperator-definitions qvm)))
+                             gate)))
+          (check-gate-application-arity instr gate qubits)
+          (apply #'apply-gate-to-state operator (state qvm) qubits params))))
+  (incf (pc qvm))
+  qvm)
 
 (defmethod transition ((qvm pure-state-qvm) (instr compiled-gate-application))
   ;; The instruction itself is a gate.

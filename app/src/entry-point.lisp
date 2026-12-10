@@ -219,7 +219,8 @@ Copyright (c) 2016-2019 Rigetti Computing.~2%")
           qvm::*qubits-required-for-parallelization*)
   (if (endp qvm::*available-kernels*)
       (format t "(Gate kernels are disabled.)~%")
-      (format t "(Dense gates on up to ~D qubit~:P use specialized kernels.)~%"
+      (format t "(Dense gates on up to ~D qubit~:P use specialized kernels, ~
+                 as do diagonal, permutation, and controlled gates.)~%"
               (reduce #'max qvm::*available-kernels* :key #'car)))
   (let ((qvm-features
           (remove
