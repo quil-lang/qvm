@@ -97,6 +97,79 @@
     (signals error 
       (qvm::check-kraus-ops invalid-k2))))
 
+(deftest test-kraus-definitions-track-matrix-changes ()
+  (let* ((a (magicl:eye 2 :type '(complex double-float)))
+         (b (magicl:eye 2 :type '(complex double-float)))
+         (ops (list a))
+         (qvm (make-instance 'qvm:noisy-qvm :number-of-qubits 1)))
+    (set-noisy-gate qvm "I" '(0) ops)
+    (load-program qvm (quil:parse-quil "I 0"))
+    (run qvm)
+    ;; Replacing an operator by an equal matrix must stop referencing A.
+    (setf (first ops) b)
+    (run qvm)
+    (setf (magicl:tref a 0 0) #c(0d0 0d0))
+    (run qvm)
+    (is (= 1 (aref (qvm::amplitudes qvm) 0)))
+    ;; An in-place change of B must invalidate both the conversion and
+    ;; the actions prepared from its old values.
+    (let ((channel (qvm::convert-to-kraus-list ops))
+          (mixed (qvm:make-density-matrix-state 1)))
+      (qvm:apply-gate-to-state channel mixed '(0))
+      (setf (magicl:tref b 0 0) #c(0d0 0d0)
+            (magicl:tref b 1 1) #c(0d0 0d0)
+            (magicl:tref b 0 1) #c(1d0 0d0)
+            (magicl:tref b 1 0) #c(1d0 0d0))
+      (qvm:apply-gate-to-state channel mixed '(0))
+      (is (= 1 (aref (qvm::matrix-view mixed) 1 1)))
+      (run qvm)
+      (is (= 1 (aref (qvm::amplitudes qvm) 1))))
+    (setf (magicl:tref b 1 0) #c(0d0 0d0))
+    (signals error (run qvm))
+    (signals error (set-noisy-gate qvm "I" '(0) ops))
+    (signals error (qvm:make-noise-rule (qvm:make-noise-predicate (qvm:match-all-gates) 1 ':after)
+                                        ops))))
+
+(deftest test-kraus-qubit-dimension-checked-at-application ()
+  ;; The 3x3 identity is trace preserving. It becomes invalid only when
+  ;; it is used as a gate on qubits.
+  (let* ((ops (list (magicl:eye 3 :type '(complex double-float))))
+         (rule (qvm:make-noise-rule (qvm:make-noise-predicate (qvm:match-all-gates) 1 ':after) ops))
+         (channels (make-instance 'qvm:channel-qvm :number-of-qubits 1
+                                                   :noise-model (qvm:make-noise-model (list rule))))
+         (noisy (make-instance 'qvm:noisy-qvm :number-of-qubits 1))
+         (definitions (make-hash-table :test 'equal))
+         (depol (make-hash-table)))
+    (setf (gethash (list "I" '(0)) definitions) ops
+          (gethash 0 depol) ops)
+    (qvm:set-noisy-gate noisy "I" '(0) ops)
+    (dolist (qvm (list noisy channels
+                       (make-instance 'qvm:noisy-qvm :number-of-qubits 1 :noisy-gate-definitions definitions)
+                       (make-instance 'qvm:basic-noise-qvm :number-of-qubits 1
+                                                          :avg-gate-time 1 :depolarization-ops depol)))
+      (load-program qvm (quil:parse-quil "I 0"))
+      (signals error (run qvm)))
+    ;; Unlike the definitions above, DENSITY-QVM's setter and explicit
+    ;; conversion have always constructed the Quil gate immediately.
+    (signals error (qvm:set-noisy-gate (qvm:make-density-qvm 1) "I" '(0) ops))
+    (signals error (qvm::convert-to-kraus-list ops))))
+
+(deftest test-prepared-channel-on-independent-states ()
+  ;; A channel prepared by a density QVM can also be given to a different
+  ;; QVM, including one that needs trajectories rather than a density action.
+  (let* ((dms (qvm:make-density-qvm 1))
+         (channel (qvm:set-noisy-gate dms "I" '(0) (qvm:make-pauli-noise-map 1d0 0d0 0d0))))
+    (flet ((worker (pure)
+             (bt:make-thread
+              (lambda ()
+                (let ((state (if pure (qvm:make-pure-state 1) (qvm:make-density-matrix-state 1))))
+                  (qvm::check-allocate-computation-space state)
+                  (qvm::with-random-state ((qvm:seeded-random-state 732))
+                    (dotimes (i 17) (qvm:apply-gate-to-state channel state '(0))))
+                  (= 1 (if pure (aref (qvm:state-elements state) 1)
+                           (aref (qvm::matrix-view state) 1 1))))))))
+      (is (every #'identity (mapcar #'bt:join-thread (mapcar #'worker '(t nil t nil))))))))
+
 (defun run-n-shot-program (nunshots qvm program)
   "Runs an NUMSHOT-shot PROGRAM on the QVM, and returns the number of times that q0 was measured to be 1"
   (let ((ones 0)

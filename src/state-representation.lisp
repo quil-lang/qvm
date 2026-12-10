@@ -51,7 +51,8 @@ The vector belongs to STATE. If it wasn't allocated on the Lisp heap, it's freed
   ((allocation
     :reader allocation
     :initarg :allocation)
-   (kraus-cache :initform nil))
+   (kraus-cache :initform nil)
+   (validated-kraus-cache :initform nil))
   (:metaclass abstract-class)
   (:documentation "A QUANTUM-SYSTEM-STATE contains the quantum mechanical state of the QVM and any additional helper objects used in performing computations on the state."))
 
@@ -59,6 +60,12 @@ The vector belongs to STATE. If it wasn't allocated on the Lisp heap, it's freed
   "Return STATE's private cache of gate actions. Independent QVMs can use the same gate without contending for a cache lock."
   (or (slot-value state 'kraus-cache)
       (setf (slot-value state 'kraus-cache)
+            (tg:make-weak-hash-table :test 'eq :weakness ':key))))
+
+(defun state-validation-cache (state)
+  "Return STATE's cache for raw Kraus matrix lists, distinct from lists of wrapped gates used as action keys."
+  (or (slot-value state 'validated-kraus-cache)
+      (setf (slot-value state 'validated-kraus-cache)
             (tg:make-weak-hash-table :test 'eq :weakness ':key))))
 
 ;;; The PURE-STATE is a representation of a pure state quantum system

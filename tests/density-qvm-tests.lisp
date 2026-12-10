@@ -279,3 +279,18 @@ MEASURE 0"))
               (is (= (aref rho i j)
                      (if (= (ldb (byte 1 q) i) (ldb (byte 1 q) j))
                          (* (aref psi i) (conjugate (aref psi j))) 0))))))))))
+
+(deftest test-density-concurrent-parameterized-gate ()
+  (let ((rx (quil:gate-definition-to-gate (quil:lookup-standard-gate "RX"))))
+    (flet ((worker (angle)
+             (bt:make-thread
+              (lambda ()
+                (let* ((state (qvm:make-density-matrix-state 1))
+                       (rho (qvm::matrix-view state))
+                       (p (expt (sin (/ angle 2)) 2)))
+                  (loop :repeat 100
+                        :always (progn
+                                  (qvm::set-to-zero-state state)
+                                  (qvm:apply-gate-to-state rx state '(0) angle)
+                                  (< (abs (- (aref rho 1 1) p)) 1d-12))))))))
+      (is (every #'identity (mapcar #'bt:join-thread (mapcar #'worker '(.23d0 .97d0 -1.32d0))))))))

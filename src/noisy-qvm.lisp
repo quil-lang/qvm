@@ -26,10 +26,9 @@ error, i.e., the post measurement qubit state is always k, but the
 recorded outcome j may be different.")))
 
 (defmethod initialize-instance :after ((qvm noisy-qvm) &rest args)
-  ;; If any noisy gates are defined on the QVM, allocate trial
-  ;; amplitudes for the state evolution computations.
   (declare (ignore args))
-  (check-all-kraus-ops (alexandria:hash-table-values (noisy-gate-definitions qvm)))
+  (map nil (lambda (ks) (validated-kraus-entry ks (state qvm)))
+       (alexandria:hash-table-values (noisy-gate-definitions qvm)))
   (check-all-povms (alexandria:hash-table-values (readout-povms qvm)))
   (when (plusp (hash-table-count (noisy-gate-definitions qvm)))
     (check-allocate-computation-space (state qvm))))
@@ -78,7 +77,7 @@ a noisy identity gate I' as defined in MAKE-PAULI-NOISE-MAP.
     (mapcar (lambda (v) (magicl:@ v u)) kraus-ops)))
 
 (defmethod set-noisy-gate ((qvm noisy-qvm) gate-name qubits kraus-ops)
-  (check-kraus-ops kraus-ops)
+  (validated-kraus-entry kraus-ops (state qvm))
   (check-allocate-computation-space (state qvm))
   (setf (gethash (list gate-name qubits) (noisy-gate-definitions qvm)) kraus-ops)
   nil)
@@ -102,7 +101,7 @@ a noisy identity gate I' as defined in MAKE-PAULI-NOISE-MAP.
        ;; transition
        (let ((gate (pull-teeth-to-get-a-gate instr)))
          (check-type gate quil:static-gate))
-       (apply-gate-to-state (convert-to-kraus-list kraus-ops) (state qvm) qubits)
+       (apply-gate-to-state (convert-to-kraus-list kraus-ops (state qvm)) (state qvm) qubits)
        (incf (pc qvm))
        qvm)
       (t

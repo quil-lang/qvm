@@ -60,6 +60,9 @@
     :initarg :depolarization-ops
     :accessor depolarization-ops
     :documentation "A hash table of qubit to depolarization operators, representing gate application noise. Gate over-rotations and under-rotations average out to the depolarizing channel.")
+   (thermal-channel-cache
+    :reader thermal-channel-cache
+    :initform (make-hash-table))
    (readout-povms
     :initarg :readout-povms
     :accessor readout-povms
@@ -110,7 +113,7 @@
 (defun %check-depol-entry (qubit kraus-map)
   "Check that a key value pair in the DEPOLARIZATION-OPS slot is valid. The QUBIT must be a non-negative integer, and the KRAUS-MAP must be a valid kraus map."
   (check-type qubit nat-tuple-element)
-  (check-kraus-ops kraus-map))
+  (validated-kraus-entry kraus-map))
 
 (defun %check-noise-entry (qubit noise-val)
   "Check that a key value pair in T1-VALS, T2-VALS, or TPHI-VALS is valid. The QUBIT must be a NON-NEGATIVE INTEGER, and the NOISE-VAL must be of VALID-NOISE-VALUE type for T1-VALS, T2-VALS, and TPHI-VALS."
@@ -149,7 +152,7 @@
     (t
      (check-allocate-computation-space (state qvm))
      (let ((kraus-ops (depolarizing-kraus-map depolarization-probability)))
-       (check-kraus-ops kraus-ops)
+       (validated-kraus-entry kraus-ops (state qvm))
        (setf (gethash qubit (depolarization-ops qvm)) kraus-ops))))
   depolarization-probability)
 
@@ -178,12 +181,19 @@
     (dolist (q (mapcar #'quil:qubit-index (quil:application-arguments instr)))
       (let ((t1 (gethash q (t1-vals qvm)))
             (t2 (gethash q (t2-vals qvm)))
-            (tphi (gethash q (tphi-vals qvm))))
-        (dolist (kraus-ops (list (and t1 (damping-kraus-map t1 duration))
-                                 (calculate-dephasing-map tphi t1 t2 duration)
-                                 (gethash q (depolarization-ops qvm))))
-          (when kraus-ops
-            (apply-gate-to-state (convert-to-kraus-list kraus-ops) (state qvm) (list q))))))
+            (tphi (gethash q (tphi-vals qvm)))
+            (depol (gethash q (depolarization-ops qvm)))
+            (qubits (list q)))
+        (when (or t1 t2 tphi)
+          (dolist (channel (cached-noise-channels
+                            (thermal-channel-cache qvm) q (list t1 t2 tphi duration)
+                            (lambda ()
+                              (loop :for ops :in (list (and t1 (damping-kraus-map t1 duration))
+                                                       (calculate-dephasing-map tphi t1 t2 duration))
+                                    :when ops :collect (convert-to-kraus-list ops (state qvm))))))
+            (apply-gate-to-state channel (state qvm) qubits)))
+        (when depol
+          (apply-gate-to-state (convert-to-kraus-list depol (state qvm)) (state qvm) qubits))))
     (incf (elapsed-time qvm) duration)))
 
 (defmethod transition :around ((qvm basic-noise-qvm) (instr quil:measurement))

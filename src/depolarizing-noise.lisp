@@ -104,10 +104,13 @@ It should be that PX + PY + PZ <= 1.")
     ;; apply the Pauli channel to each qubit.
     (assert (<= (+ px py pz) 1))
     (unless (zerop (+ px py pz))
-      (let ((channel (convert-to-kraus-list
-                      (make-pauli-noise-map (float px 1.0d0)
-                                            (float py 1.0d0)
-                                            (float pz 1.0d0)))))
+      (let ((channel (cached-noise-channels
+                      (pauli-channel-cache qvm) ':pauli (list px py pz)
+                      (lambda ()
+                        (convert-to-kraus-list (make-pauli-noise-map (float px 1d0)
+                                                                    (float py 1d0)
+                                                                    (float pz 1d0))
+                                               (state qvm))))))
         (dolist (q qubits)
           (apply-gate-to-state channel (state qvm) (list q)))))))
 
