@@ -551,6 +551,16 @@ A plan is never modified, so it may be shared by several threads."
            (%apply-matrix-operator matrix wavefunction qubits)))))
   wavefunction)
 
+(declaim (ftype (function ((function (cflonum) flonum) quantum-state) flonum) psum))
+(defun-inlinable psum (f state)
+  "Sum F over STATE, in parallel above the parallelization threshold."
+  (declare (type (function (cflonum) flonum) f)
+           (type quantum-state state))
+  ;; Calling the generic F boxes the complex argument and the real result.
+  (if (eq f #'probability)
+      (psum-dotimes (i (length state)) (probability (aref state i)))
+      (psum-dotimes (i (length state)) (funcall f (aref state i)))))
+
 (declaim (ftype (function (quantum-state) (flonum 0)) %serial-norm))
 (defun-inlinable %serial-norm (wavefunction)
   (loop :with s :of-type flonum := (flonum 0)
@@ -562,10 +572,7 @@ A plan is never modified, so it may be shared by several threads."
 (defun-inlinable norm (wavefunction)
   "Compute the length/L2 norm of the wavefunction WAVEFUNCTION."
   (declare (inline probability psum))
-  (if (<= *qubits-required-for-parallelization*
-          (wavefunction-qubits wavefunction))
-      (sqrt (the (flonum 0) (psum #'probability wavefunction)))
-      (%serial-norm wavefunction)))
+  (sqrt (the (flonum 0) (psum #'probability wavefunction))))
 
 
 (defun normalize-wavefunction (wavefunction &key length)

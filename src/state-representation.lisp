@@ -10,9 +10,8 @@
 ;;; noisy quantum channels.
 
 ;;; A PURE-STATE of n qubits is represented as a length 2^n vector of
-;;; AMPLITUDES. The PURE-STATE object also contains a %TRIAL-AMPLITUDES
-;;; slot, which is a second wavefunction used when applying noisy
-;;; channels to the state.
+;;; AMPLITUDES. Most noisy channels act in place. %TRIAL-AMPLITUDES
+;;; provides lazy workspace when branch probabilities need a direct norm.
 
 ;;; On the other hand, a DENSITY-MATRIX-STATE ρ of n qubits is
 ;;; represented by an ELEMENT-VECTOR of length 2 ^ (2n). The
@@ -72,7 +71,7 @@ The vector belongs to STATE. If it wasn't allocated on the Lisp heap, it's freed
    (trial-amplitudes
     :accessor %trial-amplitudes
     :initarg :trial-amplitudes
-    :documentation "A second wavefunction used when applying a noisy quantum channel. Applying a Kraus map generally requires evaluating psi_j = K_j * psi for several different j, making it necessary to keep the original wavefunction around.  This value should be a QUANTUM-STATE whose size is compatible with the number of qubits of the CHANNEL-QVM. The actual values can be initialized in any way because they will be overwritten. As such, it merely is scratch space for intermediate computations, and hence should not be otherwise directly accessed.")
+    :documentation "Optional scratch wavefunction used to evaluate a noisy branch directly.")
    (original-amplitudes
     :reader original-amplitudes
     :documentation  "A reference to the original pointer of amplitude memory, so the amplitudes can sit in the right place at the end of a computation."))
@@ -113,9 +112,7 @@ The vector belongs to STATE. If it wasn't allocated on the Lisp heap, it's freed
 (defmethod initialize-instance :after ((state pure-state) &key num-qubits &allow-other-keys)
   ;; If AMPLITUDES are provided, assert that the length of the vector
   ;; is representative of NUM-QUBITS qubits. If AMPLITUDES are not
-  ;; provided, create a vector of AMPLITUDES for NUM-QUBITS
-  ;; qubits. Also, create a TRIAL-AMPLITUDES vector and save a
-  ;; reference to the originally provided memory in AMPLITUDES.
+  ;; provided, create a vector of AMPLITUDES for NUM-QUBITS qubits.
   (cond 
     ((and (slot-boundp state 'amplitudes)
           (not (null (slot-value state 'amplitudes))))
@@ -125,24 +122,14 @@ The vector belongs to STATE. If it wasn't allocated on the Lisp heap, it's freed
              (wavefunction-qubits (amplitudes state))
              num-qubits))
     (t
-     (setf
-      ;; Initialize the AMPLITUDES and TRIAL-AMPLITUDES to an empty
-      ;; array of the correct size.
-      (amplitudes state) (make-lisp-cflonum-vector (expt 2 num-qubits)))))
+     (setf (amplitudes state) (make-lisp-cflonum-vector (expt 2 num-qubits)))))
   ;; Save a pointer to the originally provided memory.
   (setf (slot-value state 'original-amplitudes) (amplitudes state)))
 
 (defmethod check-allocate-computation-space ((state pure-state))
-  ;; Create a vector for the TRIAL-AMPLITUDES of the PURE-STATE, if
-  ;; not already created. This is only created if necessary for
-  ;; non-unitary operation on the pure state, as in with
-  ;; superoperators or noise via kraus operators.
-  
-  ;; XXX: Right now, temporary space is allocated as a Lisp vector. We
-  ;; might want to allow this default to be configured.
-  (when (not (%trial-amplitudes state))
-    (setf (%trial-amplitudes state) 
-          (make-lisp-cflonum-vector (expt 2 (num-qubits state))))))
+  ;; DIRECT-KRAUS-WEIGHT allocates its workspace only if it is needed.
+  (declare (ignore state))
+  nil)
 
 (defmethod (setf state-elements) (new-value (state pure-state))
   ;; Set the AMPLITUDES of the PURE-STATE
@@ -318,8 +305,6 @@ The vector belongs to STATE. If it wasn't allocated on the Lisp heap, it's freed
   nil)
 
 (defmethod check-allocate-computation-space ((state density-matrix-state))
-  ;; Skip for DENSITY-MATRIX-STATE: extra computational space gets
-  ;; allocated during %APPLY-SUPEROPERATOR, as it is needed for every
-  ;; computation.
+  ;; Only multi-term, factored channels need a full-sized workspace.
   (declare (ignore state))
   nil)

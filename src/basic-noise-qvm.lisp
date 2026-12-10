@@ -99,8 +99,7 @@
     (%set-state (make-pure-state (number-of-qubits qvm))
                 qvm))
   (check-state-qubits qvm)
-  ;; If any noise values are defined in the QVM, allocate
-  ;; TRIAL-AMPLITUDES for the PURE-STATE state.
+  ;; Let other state implementations provision workspace for noisy evolution.
   (when (or (plusp (hash-table-count (t1-vals qvm)))
             (plusp (hash-table-count (t2-vals qvm)))
             (plusp (hash-table-count (tphi-vals qvm)))

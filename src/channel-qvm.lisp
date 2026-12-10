@@ -57,9 +57,7 @@
     (%set-state (make-pure-state (number-of-qubits qvm))
                 qvm))
   (check-state-qubits qvm)
-  ;; The NOISE-MODEL is not empty, allocate space for
-  ;; TRIAL-AMPLITUDES in a PURE-STATE state. (This method is not
-  ;; defined for a DMS)
+  ;; Let other state implementations provision workspace for noisy evolution.
   (when (or (noise-rules (noise-model qvm))
             (plusp (hash-table-count (superoperator-definitions qvm))))
     (check-allocate-computation-space (state qvm))))
