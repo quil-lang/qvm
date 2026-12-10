@@ -109,14 +109,31 @@
   (measure qvm (quil:qubit-index (quil:measurement-qubit instr))))
 
 (defmethod apply-measure-discard-to-state (qvm (state density-matrix-state) (instr quil:measure-discard))
-  (let ((ρ (matrix-view (state qvm)))
-        (q (quil:qubit-index (quil:measurement-qubit instr))))
-    (dotimes (i (array-dimension ρ 0))
-      (dotimes (j (array-dimension ρ 1))
-        ;; Zeroing out the non-basis state projectors (the
-        ;; off-diagonal projectors: |0><1| and |1><0|)
-        (unless (logbitp q (logeqv i j))
-          (setf (aref ρ i j) (cflonum 0))))))
+  (let* ((rho (state-elements state))
+         (n (num-qubits state))
+         (q (quil:qubit-index (quil:measurement-qubit instr))))
+    (declare (type quantum-state rho))
+    (when (< q n)
+      (let* ((stride (ash 1 q))
+             (pairs (floor (length rho) (* 2 stride)))
+             (excess (- (* 2 n) *qubits-required-for-parallelization*))
+             (parallel (not (minusp excess))))
+        ;; Start with two ranges at the parallel threshold rather than
+        ;; waking the entire pool for a small, bandwidth-bound operation.
+        (with-parallel-subdivisions (start end pairs :force-parallel parallel
+                                     :num-divisions (and parallel
+                                                         (min pairs (lparallel:kernel-worker-count)
+                                                              (ash 2 excess))))
+          (declare #.*optimize-dangerously-fast* (type amplitude-address stride)
+                   (type nat-tuple-element n q))
+          ;; Each pair of STRIDE-length runs has column bit Q clear, then
+          ;; set. Bit N-1 of the pair index is the corresponding row bit:
+          ;; erase just the run for which the two outcomes disagree.
+          (loop :for pair :from start :below end
+                :for base :of-type amplitude-address := (ash pair (1+ q))
+                :for offset :of-type amplitude-address := (if (logbitp (1- n) pair) base (+ base stride))
+                :do (loop :for i :from offset :below (+ offset stride)
+                          :do (setf (aref rho i) (cflonum 0))))))))
   qvm)
 
 (defmethod measure-all ((qvm base-qvm))

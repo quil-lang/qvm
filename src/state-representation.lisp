@@ -51,9 +51,16 @@ The vector belongs to STATE. If it wasn't allocated on the Lisp heap, it's freed
 (defclass quantum-system-state ()
   ((allocation
     :reader allocation
-    :initarg :allocation))
+    :initarg :allocation)
+   (kraus-cache :initform nil))
   (:metaclass abstract-class)
   (:documentation "A QUANTUM-SYSTEM-STATE contains the quantum mechanical state of the QVM and any additional helper objects used in performing computations on the state."))
+
+(defun state-kraus-cache (state)
+  "Return STATE's private cache of gate actions. Independent QVMs can use the same gate without contending for a cache lock."
+  (or (slot-value state 'kraus-cache)
+      (setf (slot-value state 'kraus-cache)
+            (tg:make-weak-hash-table :test 'eq :weakness ':key))))
 
 ;;; The PURE-STATE is a representation of a pure state quantum system
 ;;; that can be operated upon by a QVM.
@@ -183,11 +190,21 @@ The vector belongs to STATE. If it wasn't allocated on the Lisp heap, it's freed
    (temporary-state
     :initarg :temporary-state
     :accessor temporary-state
-    :documentation "A placeholder for computations on the elements-vector of a DENSITY-MATRIX-STATE."))
+    :documentation "Accumulator for channels applied in factored form.")
+   (kraus-work
+    :initform nil
+    :documentation "Scratch vector for a factored channel with more than two terms."))
   (:default-initargs
    :elements-vector nil
    :temporary-state nil)
   (:documentation "A DENSITY-MATRIX-STATE is a general quantum state of N qubits described by a density matrix ρ, representing a statistical mixture of PURE-STATEs. The elements of ρ are represented by the length 2^(2*N) vector ELEMENTS-VECTOR which is in row-major order. MATRIX-VIEW is the 2D 'traditional' matrix representation of ρ."))
+
+(defun density-workspace (state slot)
+  "Return the reusable vector in SLOT, resizing it to match STATE if necessary."
+  (let ((size (length (elements-vector state)))
+        (work (slot-value state slot)))
+    (if (= size (length work)) work
+        (setf (slot-value state slot) (make-lisp-cflonum-vector size)))))
 
 (defmethod initialize-instance :after ((state density-matrix-state) &key num-qubits &allow-other-keys)
   ;; Ensure that MATRIX-VIEW is displaced to the ELEMENTS-VECTOR
