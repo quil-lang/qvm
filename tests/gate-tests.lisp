@@ -181,3 +181,63 @@
                                            1/10000)))
                    (aref expected type)
                    (qvm::amplitudes (run-program 2 (fourier-test-program type)))))))))
+
+(defun reference-run-gates (program wavefunction)
+  "Return the result of applying the gates of the PROGRAM, all of whose parameters are constants, to the vector WAVEFUNCTION, computed with REFERENCE-APPLY-OPERATOR."
+  (loop :with result := wavefunction
+        :for instr :across (quil:parsed-program-executable-code program)
+        :do (setf result (reference-apply-operator
+                          (qvm::magicl-matrix-to-quantum-operator (quil:gate-matrix instr))
+                          result
+                          (mapcar #'quil:qubit-index (quil:application-arguments instr))))
+        :finally (return result)))
+
+(deftest test-interpreted-gates-match-their-matrices ()
+  "Interpreting gates applies their matrices, including those of gates with modifiers, and with parameters that depend on classical memory, which are evaluated whenever the gates are applied."
+  (let* ((*random-state* (sb-ext:seed-random-state 31415))
+         (gates '("H 3" "RZ(~A) 1" "CNOT 4 0" "CONTROLLED RX(0.3) 2 4" "DAGGER ISWAP 0 3"
+                  "CCNOT 3 1 2" "FORKED RY(0.2, ~A) 4 0" "CPHASE(~A) 2 0" "SWAP 1 4" "T 0" "Y 2"
+                  "CONTROLLED CONTROLLED H 0 4 1" "RX(~A) 2" "PHASE(0.4) 3" "CZ 1 3" "XY(0.7) 4 2"
+                  "CSWAP 2 4 0" "DAGGER CONTROLLED RY(~A) 3 0" "S 4" "RXX(0.9) 1 0"))
+         (start (random-state-vector 5)))
+    (flet ((program (theta)
+             ;; THETA is either a number or the name of classical memory.
+             (quil:parse-quil
+              (with-output-to-string (s)
+                (unless (numberp theta)
+                  (format s "DECLARE ~A REAL[1]~%" theta))
+                (dolist (gate gates)
+                  (format s gate (if (numberp theta)
+                                     (format nil "~F" theta)
+                                     (format nil "~A[0]" theta)))
+                  (terpri s))))))
+      (with-execution-modes (:interpret :interpret-no-kernel)
+        (let ((qvm (make-qvm 5 :classical-memory-model
+                             (qvm::memory-descriptors-to-qvm-memory-model
+                              (quil:parsed-program-memory-definitions (program "theta"))))))
+          (load-program qvm (program "theta"))
+          ;; Run the program twice for each value of theta, which
+          ;; must be used in the second run too.
+          (dolist (theta '(0.3d0 0.3d0 -1.7d0 -1.7d0))
+            (setf (qvm:memory-ref qvm "theta" 0) theta
+                  (qvm::amplitudes qvm) (copy-seq start))
+            (run qvm)
+            (is (> 1d-12 (max-difference (reference-run-gates (program theta) start)
+                                         (qvm::amplitudes qvm))))))))))
+
+(deftest test-changed-gate-applications ()
+  "Interpreting a gate application that has changed since it was last interpreted applies it as it is now."
+  (let* ((program (quil:parse-quil "RX(pi) 0"))
+         (instr (aref (quil:parsed-program-executable-code program) 0))
+         (qvm (make-qvm 2))
+         (qvm:*compile-before-running* nil))
+    (load-program qvm program)
+    (run qvm)
+    (is (double-float= 1 (probability (qvm::nth-amplitude qvm #b01)) 1d-12))
+    ;; Some transformations of programs renumber qubits in place.
+    (setf (quil:qubit-index (first (quil:application-arguments instr))) 1)
+    (run qvm)
+    (is (double-float= 1 (probability (qvm::nth-amplitude qvm #b11)) 1d-12))
+    (setf (quil:application-parameters instr) (list (quil:constant 0d0)))
+    (run qvm)
+    (is (double-float= 1 (probability (qvm::nth-amplitude qvm #b11)) 1d-12))))

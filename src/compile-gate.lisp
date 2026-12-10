@@ -311,6 +311,45 @@ QUBITS should be a NAT-TUPLE of qubits representing the Hilbert space."
 
 ;;;;;;;;;;;;;;;;;;;;;;; APPLY OPERATOR CACHING ;;;;;;;;;;;;;;;;;;;;;;;
 
+;;; Interpreting a gate needs its matrix as a QUANTUM-OPERATOR, and a
+;;; plan to apply it. Those of recently used gates without parameters
+;;; are cached, so that the gates of noise models, for instance, aren't
+;;; planned every time they're applied. Every thread uses the cache
+;;; without locking it, since standard gates are shared by all
+;;; programs.
+
+(global-vars:define-global-var **gate-operator-plans** (make-array 1024 :initial-element nil)
+  "A cache of the OPERATOR-PLANs of gates without parameters on up to three qubits. Its entries are NIL or conses of a gate and its plan. A gate's entry is the one indexed by its SXHASH modulo the length of the cache, which is a power of two.
+
+Threads read and replace entries without locking. Entries are never modified, so a thread sees either an old entry or a new one.")
+
+(defun gate-operator-plan (gate parameters)
+  "Return an OPERATOR-PLAN for the matrix of the gate GATE with the list of numerical parameters PARAMETERS. Plans of gates without parameters on up to three qubits are cached."
+  (flet ((plan ()
+           (plan-operator
+            (magicl-matrix-to-quantum-operator
+             (apply #'quil:gate-matrix gate parameters)))))
+    (cond
+      ((null parameters)
+       (let* ((cache **gate-operator-plans**)
+              (index (logand (sxhash gate) (1- (length cache))))
+              (entry (svref cache index)))
+         (if (and entry (eq gate (car entry)))
+             (cdr entry)
+             (let ((plan (plan)))
+               ;; Plans of larger matrices aren't kept, so that the
+               ;; cache doesn't keep much memory alive.
+               (when (<= (array-dimension (operator-plan-matrix plan) 0) 8)
+                 (let ((entry (cons gate plan)))
+                   ;; Other threads must see the new entry complete.
+                   #+sbcl (sb-thread:barrier (:write))
+                   (setf (svref cache index) entry)))
+               plan))))
+      (t
+       (assert (not (typep gate 'quil:static-gate)) (parameters)
+               "Parameters don't make sense for static gates.")
+       (plan)))))
+
 ;;; For debugging, reset this with CLRHASH.
 (global-vars:define-global-var **apply-matrix-operator-functions**
     (make-hash-table :test 'equal
@@ -424,8 +463,7 @@ If the gate can't be compiled, return (VALUES NIL NIL).")
 
 (defmethod compile-operator ((op quil:simple-gate) qubits parameters)
   (assert (null parameters) (parameters) "Parameters don't make sense for a SIMPLE-GATE.")
-  (let ((matrix (magicl-matrix-to-quantum-operator
-                 (quil:gate-matrix op))))
+  (let ((matrix (operator-plan-matrix (gate-operator-plan op nil))))
     (if *inline-static-gates-during-compilation*
         (values 'compiled-inlined-matrix-gate-application
                 `(:source-gate ,op
