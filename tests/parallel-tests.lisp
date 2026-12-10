@@ -52,3 +52,28 @@ More precisely, idempotent in side-effects. The function PREPARE-FOR-PARALLELIZA
                                                  :start-range angle
                                                  :end-range (+ angle 1))))
             (is (< (abs (- (exact-cut angle) (aref landscape 0 0))) tolerance))))))))
+
+(deftest test-call-on-ranges-in-parallel ()
+  "CALL-ON-RANGES-IN-PARALLEL returns the results of its calls in order, signals their errors, and returns only when all of them have finished, even if the caller's own call exits nonlocally."
+  (let ((ranges (qvm::subdivide 1000 7))
+        (lock (bt:make-lock))
+        (finished 0))
+    (is (equalp (coerce ranges 'vector)
+                (qvm::call-on-ranges-in-parallel #'cons ranges)))
+    (signals error
+      (qvm::call-on-ranges-in-parallel (lambda (start end)
+                                         (declare (ignore end))
+                                         (when (= start (car (alexandria:lastcar ranges)))
+                                           (error "The last call failed.")))
+                                       ranges))
+    ;; The first call is made by the caller.
+    (catch 'exit
+      (qvm::call-on-ranges-in-parallel (lambda (start end)
+                                         (declare (ignore end))
+                                         (when (zerop start)
+                                           (throw 'exit nil))
+                                         (sleep 0.05)
+                                         (bt:with-lock-held (lock)
+                                           (incf finished)))
+                                       ranges))
+    (is (= (1- (length ranges)) finished))))

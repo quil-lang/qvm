@@ -217,10 +217,10 @@ Copyright (c) 2016-2019 Rigetti Computing.~2%")
           (or *num-workers* (max 1 (qvm:count-logical-cores))))
   (format t "(Gates parallelize at ~D qubit~:P.)~%"
           qvm::*qubits-required-for-parallelization*)
-  (format t "(There are ~D kernel~:P and they are used with ~
-              up to ~D qubit~:P.)~%"
-          (length qvm::*available-kernels*)
-          (qvm::qubit-limit-for-using-serial-kernels))
+  (if (endp qvm::*available-kernels*)
+      (format t "(Gate kernels are disabled.)~%")
+      (format t "(Dense gates on up to ~D qubit~:P use specialized kernels.)~%"
+              (reduce #'max qvm::*available-kernels* :key #'car)))
   (let ((qvm-features
           (list
            ;; List of features

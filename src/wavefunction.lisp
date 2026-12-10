@@ -318,38 +318,47 @@ up to amplitude ordering."
     (unless (= (expt 2 k) (array-dimension matrix 0) (array-dimension matrix 1))
       (error "Can't apply a ~Dx~D operator to the ~D qubit~:P ~A."
              (array-dimension matrix 0) (array-dimension matrix 1) k (reverse (coerce qubits 'list))))
-    (loop :for i :below k
-          :for q := (aref qubits i)
-          :unless (< q num-qubits)
-            :do (error "Can't apply an operator to qubit ~D of a ~D-qubit wavefunction." q num-qubits)
-          :when (find q qubits :start (1+ i))
-            :do (error "Can't apply an operator to qubit ~D more than once." q))))
+    (dotimes (i k)
+      (let ((q (aref qubits i)))
+        (unless (< q num-qubits)
+          (error "Can't apply an operator to qubit ~D of a ~D-qubit wavefunction." q num-qubits))
+        (loop :for j :from (1+ i) :below k
+              :when (= q (aref qubits j))
+                :do (error "Can't apply an operator to qubit ~D more than once." q))))))
 
-(defun-inlinable apply-matrix-operator (matrix wavefunction qubits)
-  "Apply the matrix operator OPERATOR to the amplitudes of WAVEFUNCTION specified by the qubits QUBITS."
+(defun %apply-matrix-operator (matrix wavefunction qubits)
+  "Apply the matrix operator MATRIX to the amplitudes of WAVEFUNCTION specified by the qubits QUBITS, without checking the arguments, using the kernel for dense operators on as many qubits if there is one."
   (declare (type quantum-state wavefunction)
            (type quantum-operator matrix)
+           (type nat-tuple qubits)
            (inline apply-operator))
-  (check-matrix-operator-arguments matrix wavefunction qubits)
-  (let* ((n (length wavefunction))
-         (k (nat-tuple-cardinality qubits))
-         (use-kernel? (<= n (expt 2 (qubit-limit-for-using-serial-kernels))))
-         (kernel (find-serial-kernel k)))
+  (let* ((k (nat-tuple-cardinality qubits))
+         (kernel (find-matrix-kernel k)))
     (cond
-      ((and use-kernel? kernel)
-       (apply kernel matrix wavefunction (coerce qubits 'list)))
-      ;; Call the 1q or 2q kernel in the case of intrinsics, in which
-      ;; case parallelization will work.
-      #+(and qvm-intrinsics qvm-avx2)
-      ((and kernel (or (= k 1) (= k 2)))
-       (apply kernel matrix wavefunction (coerce qubits 'list)))
-      (t
+      ((null kernel)
        (flet ((multiply-by-operator (column)
                 (matrix-multiply matrix column)))
          ;; MULTIPLY-BY-OPERATOR may be called by worker threads, so
          ;; it isn't stack allocated.
          (declare (inline multiply-by-operator))
-         (apply-operator #'multiply-by-operator wavefunction qubits))))))
+         (apply-operator #'multiply-by-operator wavefunction qubits)))
+      ((= k 1)
+       (funcall kernel matrix wavefunction (nat-tuple-ref qubits 0)))
+      ((= k 2)
+       (funcall kernel matrix wavefunction (nat-tuple-ref qubits 0) (nat-tuple-ref qubits 1)))
+      ((= k 3)
+       (funcall kernel matrix wavefunction
+                (nat-tuple-ref qubits 0) (nat-tuple-ref qubits 1) (nat-tuple-ref qubits 2)))
+      (t
+       (apply kernel matrix wavefunction (coerce qubits 'list)))))
+  wavefunction)
+
+(defun-inlinable apply-matrix-operator (matrix wavefunction qubits)
+  "Apply the matrix operator MATRIX to the amplitudes of WAVEFUNCTION specified by the qubits QUBITS (a NAT-TUPLE)."
+  (declare (type quantum-state wavefunction)
+           (type quantum-operator matrix))
+  (check-matrix-operator-arguments matrix wavefunction qubits)
+  (%apply-matrix-operator matrix wavefunction qubits))
 
 (declaim (ftype (function (quantum-state) (flonum 0)) %serial-norm))
 (defun-inlinable %serial-norm (wavefunction)
