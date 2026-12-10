@@ -1,21 +1,31 @@
-# specify the dependency versions (can be overriden with --build_arg)
-ARG quilc_version=1.17.0
-ARG quicklisp_version=2020-02-18
+# Build and run the QVM in a self-contained image:
+#
+#     docker build -t qvm .
+#     echo "H 0" | docker run --rm -i qvm      # Run a program from standard input.
+#     docker run --rm -p 5000:5000 qvm -S      # Run the server.
 
-# use multi-stage builds to independently pull dependency versions
-FROM rigetti/quilc:$quilc_version as quilc
-FROM rigetti/lisp:$quicklisp_version
+FROM ubuntu:24.04
 
-# copy over quilc source from the first build stage
-COPY --from=quilc /src/quilc /src/quilc
+ARG SBCL_VERSION=2.6.11
+ARG build_target=qvm
 
-ARG build_target
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      bzip2 ca-certificates curl gcc git libblas-dev libc6-dev libffi-dev liblapack-dev make \
+ && rm -rf /var/lib/apt/lists/*
 
-# build the qvm app
-ADD . /src/qvm
+RUN curl -fsSL --retry 5 -o /tmp/sbcl.tar.bz2 \
+      "https://downloads.sourceforge.net/project/sbcl/sbcl/${SBCL_VERSION}/sbcl-${SBCL_VERSION}-x86-64-linux-binary.tar.bz2" \
+ && tar -xjf /tmp/sbcl.tar.bz2 -C /tmp \
+ && (cd /tmp/sbcl-${SBCL_VERSION}-x86-64-linux && sh install.sh) \
+ && rm -rf /tmp/sbcl.tar.bz2 /tmp/sbcl-${SBCL_VERSION}-x86-64-linux
+
+COPY . /src/qvm
 WORKDIR /src/qvm
-RUN git clean -fdx && make ${build_target} install
+RUN make clean && make ${build_target} install
 
 EXPOSE 5000
 
-ENTRYPOINT ["./qvm"]
+# Inside a container, the server has to listen on all interfaces to be
+# reachable through a published port.
+ENTRYPOINT ["qvm", "--host", "0.0.0.0"]

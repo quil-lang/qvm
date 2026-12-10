@@ -121,7 +121,7 @@ WARNING: Deep copy does _not_ include the classical memory subsystem. Writes to 
     (apply-gate-to-state gate pure-state (list (quil:qubit qubit)))))
 
 (defmethod %fast-apply ((qvm fowler-stabilizer-qvm) instr-name qubit)
-  (let* ((instr (quil::build-gate instr-name () qubit))
+  (let* ((instr (quil:build-gate instr-name () qubit))
          (clifford (qvm::gate-application-to-clifford instr)))
     (apply (qvm::compile-clifford clifford)
            (qvm::stabilizer-qvm-tableau qvm)
@@ -132,22 +132,22 @@ WARNING: Deep copy does _not_ include the classical memory subsystem. Writes to 
 ;;;
 
 (defmethod transition :after ((qvm fowler-qvm) (instr cl-quil:application))
-  (case (length (cl-quil::application-arguments instr))
+  (case (length (cl-quil:application-arguments instr))
     (1
      (cond
-       ((equalp (quil::named-operator "I")
-                (cl-quil::application-operator instr))
+       ((equalp (quil:named-operator "I")
+                (cl-quil:application-operator instr))
         (when (fowler-qvm-noise-identity? qvm)
-          (let ((qubit (quil:qubit-index (first (cl-quil::application-arguments instr))))
+          (let ((qubit (quil:qubit-index (first (cl-quil:application-arguments instr))))
                 (p/3 (* 1/3 (fowler-qvm-noise-probability qvm))))
             (multiprobabilistically
               (p/3 (%fast-apply qvm "X" qubit))
               (p/3 (%fast-apply qvm "Y" qubit))
               (p/3 (%fast-apply qvm "Z" qubit))))))
-       ((equalp (quil::named-operator "H")
-                (cl-quil::application-operator instr))
+       ((equalp (quil:named-operator "H")
+                (cl-quil:application-operator instr))
         (when (fowler-qvm-noise-1Q-gate? qvm)
-          (let ((qubit (quil:qubit-index (first (cl-quil::application-arguments instr))))
+          (let ((qubit (quil:qubit-index (first (cl-quil:application-arguments instr))))
                 (p/3 (/ (fowler-qvm-noise-probability qvm) 3)))
             (multiprobabilistically
               (p/3 (%fast-apply qvm "X" qubit))
@@ -158,12 +158,12 @@ WARNING: Deep copy does _not_ include the classical memory subsystem. Writes to 
               instr))))
     (2
      (cond
-       ((equalp (quil::named-operator "CNOT")
-                (cl-quil::application-operator instr))
+       ((equalp (quil:named-operator "CNOT")
+                (cl-quil:application-operator instr))
         (when (fowler-qvm-noise-2Q-gate? qvm)
           ;; apply a non-II pauli each w/ probability p/15
-          (let ((p (quil:qubit-index (first  (cl-quil::application-arguments instr))))
-                (q (quil:qubit-index (second (cl-quil::application-arguments instr))))
+          (let ((p (quil:qubit-index (first  (cl-quil:application-arguments instr))))
+                (q (quil:qubit-index (second (cl-quil:application-arguments instr))))
                 (p/15 (* 1/15 (fowler-qvm-noise-probability qvm))))
             (multiprobabilistically
               (p/15 (%fast-apply qvm "X" p))
@@ -193,7 +193,7 @@ WARNING: Deep copy does _not_ include the classical memory subsystem. Writes to 
   ;; attempt to initialize to |g>, but initialize instead to |e> w/ probability p
   (when (fowler-qvm-noise-reset? qvm)
     (qvm::probabilistically (fowler-qvm-noise-probability qvm)
-      (let ((qubit (quil:qubit-index (quil::reset-qubit-target instr))))
+      (let ((qubit (quil:qubit-index (quil:reset-qubit-target instr))))
         (%fast-apply qvm "X" qubit))))
   qvm)
 

@@ -1,7 +1,7 @@
 # qvm: A High-Performance Quantum Virtual Machine
 
-[![github release](https://img.shields.io/github/release/rigetti/qvm.svg)](https://github.com/rigetti/qvm/releases)
-[![docker pulls](https://img.shields.io/docker/pulls/rigetti/qvm.svg)](https://hub.docker.com/r/rigetti/qvm)
+[![github release](https://img.shields.io/github/release/quil-lang/qvm.svg)](https://github.com/quil-lang/qvm/releases)
+[![tests](https://github.com/quil-lang/qvm/actions/workflows/test.yml/badge.svg)](https://github.com/quil-lang/qvm/actions/workflows/test.yml)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.3677538.svg)](https://doi.org/10.5281/zenodo.3677538)
 
 This is the official Quil-Lang *Quantum Virtual Machine* (QVM), a flexible and efficient simulator for [Quil](https://github.com/quil-lang/quil).
@@ -19,7 +19,7 @@ Practical Quantum Instruction Set Architecture](https://arxiv.org/pdf/1608.03355
 
 The QVM library is contained within `./src/`, and provides the
 implementation of the Quantum Abstract Machine. It evaluates Quil
-programs (parsed and compiled by [quilc](https://github.com/rigetti/quilc)) on a virtual machine that can
+programs (parsed and compiled by [quilc](https://github.com/quil-lang/quilc)) on a virtual machine that can
 model various characteristics of (though without needing access to) a
 true quantum computer.
 
@@ -38,9 +38,11 @@ the instructions in [`lisp-setup.md#install-quicklisp`](doc/lisp-setup.md) to ge
 installed. Pay particular attention to the section "Telling Quicklisp
 Where Your Code Is".
 
-Download both this repository *and* [quilc](http://github.com/rigetti/quilc) into the
-`ql:*local-project-directories*` location. If all is correct, the `qvm`
-library can be loaded with
+Download this repository into the `ql:*local-project-directories*`
+location. Quicklisp provides the remaining dependencies, including
+quilc's `cl-quil`; to develop against an unreleased
+[quilc](https://github.com/quil-lang/quilc), download it into the same
+location. If all is correct, the `qvm` library can be loaded with
 
 ```shell
 $ sbcl
@@ -195,12 +197,12 @@ $ make install
 ```
 
 The second is to use a different allocator when running the QVM, by
-using the `--default-allocator` argument with `"foreign"`. For
+using the `--default-allocation` argument with `"foreign"`. For
 example, to run a 30 qubit benchmark on a QVM configured for far less
 memory, one can do:
 
 ```
-$ qvm --default-allocator "foreign" --benchmark 30 -c
+$ qvm --default-allocation "foreign" --benchmark 30 -c
 ```
 
 This is *not* the default since this memory is not fully managed by
@@ -297,65 +299,45 @@ make cleanall
 
 This will delete any built executables as well.
 
-## Automated Build, Test, and Release with Docker
+## Continuous Integration
 
-The CI pipeline for `qvm` produces a Docker image, available at
-[`rigetti/qvm`](https://hub.docker.com/r/rigetti/qvm).
-To get the latest stable version of `qvm`, run `docker pull rigetti/qvm`.
-To instead pull a specific version of the QVM, run `docker pull rigetti/qvm:VERSION`,
-where `VERSION` is something like `1.10.0`.
-
-Additionally, all branches and commits for the QVM repository have corresponding
-image tags. For example, the image that contains the HEAD of branch "qvm-fixes"
-can be pulled with `docker pull rigetti/qvm:qvm-fixes` (NOTE: some characters are
-invalid in Docker image tags, and are rewritten according to the description of
-[`CI_COMMIT_REF_SLUG`](https://docs.gitlab.com/ee/ci/variables/predefined_variables.html)).
-The image built from the commit with first eight characters `abcd1234` can be
-pulled with `docker pull rigetti/qvm:abcd1234`.
-
-The Dockerfile for qvm builds from two parent Docker images:
-
-1. [`rigetti/lisp`](https://hub.docker.com/r/rigetti/lisp): Contains SBCL, Quicklisp, and
-   third-party libraries.
-2. [`rigetti/quilc`](https://hub.docker.com/r/rigetti/quilc): Contains the Quil Compiler.
-
-The Dockerfile for qvm intentionally pins the versions of these two images,
-which means that the version numbers must be actively incremented as necessary.
-If the build for qvm is failing, this is probably the place to look, because
-the unit tests are run inside of a freshly-built qvm Docker image as part of
-the GitLab CI pipeline.
-
-However, because the development workflow for the QVM often involves having
-a locally cloned copy of quilc master, there are two additional CI jobs that
-override the version of quilc and instead build off of `rigetti/quilc:edge`,
-which corresponds to the HEAD of master. These jobs are optional, meaning that
-if they fail the overall CI pipeline will not be marked as a failure, but they
-provide additional useful information to those that develop quilc and the QVM
-in unison.
+GitHub Actions ([`.github/workflows/test.yml`](.github/workflows/test.yml))
+runs the library and application tests on every push to `master` and on
+every pull request. It also builds the `qvm` executable with and without
+the `qvm-intrinsics` feature, and builds the Docker image. The workflow
+pins the SBCL version it uses, so update `SBCL_VERSION` there when
+moving to a newer SBCL.
 
 ## Running the QVM with Docker
+
+The [`Dockerfile`](Dockerfile) builds a self-contained image from
+Ubuntu, a pinned SBCL release, and Quicklisp:
+
+```shell
+docker build -t qvm .
+```
 
 As outlined above, the QVM supports two modes of operation: stdin and server.
 
 To run the `qvm` in stdin mode, do the following:
 
 ```shell
-echo "H 0" | docker run --rm -i rigetti/qvm
+echo "H 0" | docker run --rm -i qvm
 ```
 
 To run the `qvm` in server mode, do the following:
 
 ```shell
-docker run --rm -it -p 5000:5000 rigetti/qvm -S
+docker run --rm -it -p 5000:5000 qvm -S
 ```
 
 If you would like to change the port of the server to `PORT`, you can alter the command as follows:
 
 ```shell
-docker run --rm -it -p PORT:PORT rigetti/qvm -S -p PORT
+docker run --rm -it -p PORT:PORT qvm -S -p PORT
 ```
 
-Port 5000 is exposed using the EXPOSE directive in the `rigetti/qvm` image, so you can
+Port 5000 is exposed using the EXPOSE directive in the image, so you can
 additionally use the `-P` option to automatically bind this container port to a randomly
 assigned host port. You can then inspect the mapping using `docker port CONTAINER [PORT]`.
 
@@ -363,9 +345,9 @@ assigned host port. You can then inspect the mapping using `docker port CONTAINE
 
 1. Update `VERSION.txt` and push the commit to `master`.
 2. Push a git tag `vX.Y.Z` that contains the same version number as in `VERSION.txt`.
-3. Verify that the resulting build (triggered by pushing the tag) completes successfully.
-4. Publish a [release](https://github.com/rigetti/qvm/releases) using the tag as the name.
-5. Close the [milestone](https://github.com/rigetti/qvm/milestones) associated with this release,
+3. Verify that the CI run for that commit completes successfully.
+4. Publish a [release](https://github.com/quil-lang/qvm/releases) using the tag as the name.
+5. Close the [milestone](https://github.com/quil-lang/qvm/milestones) associated with this release,
    and migrate incomplete issues to the next one.
 6. Update the qvm version of downstream dependencies (if applicable, see next section).
 
@@ -399,4 +381,5 @@ To build with specific flags enabled, set the `QVM_FEATURES` variable while buil
 $ make QVM_FEATURES='FEATURES' qvm
 ```
 
-Note: Cache needs to be cleaned when adding new feature flags to ensure libraries compile with correct flags.
+Note: ASDF doesn't recompile when only `*features*` change, so clean the
+cache (for example with `make clean-qvm-cache`) when changing feature flags.

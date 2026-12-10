@@ -99,7 +99,7 @@ amplitudes in PREPARED-STATE."
     ;; to apply the transpose to OP-MATRIX below, since it is
     ;; generally smaller. Thus we compute tr(Q^T ρ^T) = tr((ρ Q)^T) = tr(ρ Q) = tr(Q ρ).
     (let ((op-matrix (magicl:transpose
-                      (quil::parsed-program-to-logical-matrix op)))
+                      (quil:parsed-program-to-logical-matrix op)))
           (density-matrix (magicl:from-array prepared-state
                                              (list rows cols)
                                              :type '(complex double-float))))

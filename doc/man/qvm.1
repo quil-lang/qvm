@@ -117,9 +117,9 @@ The QVM executes Quil using the simulation method indicated by <name>.
 Currently, there is support for the following methods: "pure-state",
 "full-density-matrix".
 .IP "--check-sdk-version"
-Check for an update to the QVM. This check is specifically against the
-latest SDK release; a locally built QVM may be ahead of the SDK
-version.
+Check for an update to the QVM against the latest release published at
+https://github.com/quil-lang/qvm/releases; a locally built QVM may be
+ahead of that release.
 .IP "--proxy <proxy>"
 Proxy to be used with --check-sdk-version.
 .IP "--check-libraries"
@@ -194,11 +194,13 @@ is presumed to itself be random.)
 
 Lastly, there are two optional keys, "gate-noise" and
 "measurement-noise", which control the inclusion of Pauli noise
-channels. The "gate-noise" key is a list of four numbers in the unit
-interval, corresponding to the probabilities of a Pauli I, X, Y, or Z
-happening after each gate. Similarly, "measurement-noise" is a single
-number in the unit interval corresponding to the probability of a
-classical bit-flip error.
+channels. The "gate-noise" key is a list of three numbers in the unit
+interval, corresponding to the probabilities of a Pauli X, Y, or Z
+error happening on each qubit of a gate after that gate is applied.
+Similarly, "measurement-noise" is a list of three numbers in the unit
+interval, corresponding to the probabilities of a Pauli X, Y, or Z
+error happening on a qubit just before it is measured. The three
+probabilities of each list must not sum to more than one.
 
 "ping" \- Ping the server.
 .RS

@@ -22,13 +22,9 @@
           :for count := (aref (slot-value all-offsets 'counts) target-rank)
           :when (plusp count) :do
 
-            (with-mpi-type-indexed-block (type-indexed-block count 1 offsets +mpi-cflonum+)
-              (funcall (ecase action
-                         (send #'mpi::%mpi-isend)
-                         (recv #'mpi::%mpi-irecv))
-                       ptr-data 1 (cffi:mem-ref type-indexed-block 'mpi:mpi-datatype)
-                       target-rank tag +mpi-comm-world+
-                       (get-next-request requests))))))
+            (check-mpi (dqvm-indexed-request ptr-data count offsets qvm::+octets-per-cflonum+
+                                             (boolean-bit (eq action 'send)) target-rank tag
+                                             *standard-communicator* (get-next-request requests))))))
 
 (defun post-mpi-irecv (qvm all-recv-offsets requests &key (start 0) end)
   "Post non-blocking MPI_Irecv requests for the amplitudes specified in ALL-RECV-OFFSETS, to be stored in the scratch array of QVM. The associated MPI_Requests are handled by REQUESTS."

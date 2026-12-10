@@ -47,7 +47,7 @@ Return just the resulting (possibly modified) QVM after executing INSTR. (Histor
   (error 'invalid-instruction-encountered
          :instruction instr
          :because (format nil "the operator ~A is not known"
-                          (quil::operator-description-root-name
+                          (quil:operator-description-root-name
                            (quil:application-operator instr)))))
 
 (defmethod transition ((qvm classical-memory-mixin) (instr quil:no-operation))
@@ -145,9 +145,9 @@ the specified QVM."
   (etypecase param
     (quil:constant
      (quil:constant-value param))
-    (quil::delayed-expression
+    (quil:delayed-expression
      (quil:constant-value
-      (quil::evaluate-delayed-expression
+      (quil:evaluate-delayed-expression
        param
        (lambda (mref)
          (memory-ref qvm (quil:memory-ref-name mref) (quil:memory-ref-position mref))))))))
@@ -158,7 +158,7 @@ the specified QVM."
   ;; SUPEROPERATOR-DEFINITIONS associated with the INSTR, or a QUIL
   ;; gate.
   (let* ((gate   (pull-teeth-to-get-a-gate instr)) 
-         (gate-name (quil::application-operator-root-name instr))
+         (gate-name (quil:application-operator-root-name instr))
          (params (mapcar #'(lambda (p) (force-parameter p qvm))
                          (quil:application-parameters instr)))
          (qubits (mapcar #'quil:qubit-index (quil:application-arguments instr)))

@@ -13,7 +13,7 @@
                  :app-name name
                  :facility ':local0
                  :maximum-priority maximum-priority
-                 :log-writer (cl-syslog:stream-log-writer uiop/stream:*stderr*)))
+                 :log-writer (cl-syslog:stream-log-writer *error-output*)))
 
 (defun format-log (level &rest rest)
   "Send a message to syslog."

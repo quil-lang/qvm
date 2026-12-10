@@ -240,7 +240,7 @@ The function will just return NIL, and modify the contents of RESULT."
   "Convert SOP into a MAGICL:MATRIX or a LIST of them."
   (adt:match superoperator sop
     ((single-kraus U)
-     (quil::gate-matrix U))
+     (quil:gate-matrix U))
     ((kraus-list list)
      (mapcar #'superoperator-to-component-matrices list))))
 

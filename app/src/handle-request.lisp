@@ -8,7 +8,7 @@
   "Prepare the PARSED-PROGRAM QUIL for more efficient execution. Currently this only includes remapping the qubits to a minimal sequential set from 0 to (num-qubits-used - 1). Return two values: the processed Quil code and the mapping vector.
 
 The mapping vector V specifies that the qubit as specified in the program V[i] has been mapped to qubit i."
-  (let* ((mapping (quil::compute-qubit-mapping quil))
+  (let* ((mapping (cl-quil.frontend:compute-qubit-mapping quil))
          (trivial-mapping-p
            (loop :for x :across mapping
                  :for i :from 0
@@ -19,7 +19,7 @@ The mapping vector V specifies that the qubit as specified in the program V[i] h
                         :for i :from 0
                         :when (/= i x)
                           :collect (format nil "~D -> ~D" x i)))
-      (quil::transform 'quil::compress-qubits quil))
+      (quil:transform 'quil:compress-qubits quil))
     (values quil mapping)))
 
 (defun get-random-state (arg)
@@ -81,7 +81,7 @@ The mapping vector V specifies that the qubit as specified in the program V[i] h
          (let* ((addresses (gethash "addresses" js))
                 (num-trials (gethash "trials" js))
                 (isns (get-quil-instrs-field js))
-                (quil (let ((quil::*allow-unresolved-applications* t))
+                (quil (let ((quil:*allow-unresolved-applications* t))
                         (process-quil (quil:safely-parse-quil isns))))
                 (num-qubits (cl-quil:qubits-needed quil))
                 (results (perform-multishot *simulation-method* quil num-qubits addresses num-trials

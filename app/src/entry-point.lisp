@@ -415,7 +415,7 @@ Copyright (c) 2016-2019 Rigetti Computing.~2%")
             forget a trailing slash?"
            safe-include-directory))
 
-  (setf quil::*safe-include-directory* safe-include-directory)
+  (setf cl-quil.frontend:*safe-include-directory* safe-include-directory)
 
   (cond
     ((zerop num-workers)

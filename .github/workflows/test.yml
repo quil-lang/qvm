@@ -8,18 +8,57 @@ on:
 
   workflow_dispatch:
 
+env:
+  SBCL_VERSION: 2.6.11
+
 jobs:
-  test-qvm-lib:
-    name: Test QVM library
-    runs-on: ubuntu-latest
+  test:
+    name: Test the QVM library and application
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v7
 
-      - name: Run QVM library tests
+      - name: Install native dependencies
+        run: sudo make install-test-deps
+
+      - name: Install SBCL ${{ env.SBCL_VERSION }}
         run: |
-          sudo apt install sbcl
-          make quicklisp
-          sudo make install-test-deps
-          make test-lib
+          curl -fsSL --retry 5 -o sbcl.tar.bz2 \
+            "https://downloads.sourceforge.net/project/sbcl/sbcl/${SBCL_VERSION}/sbcl-${SBCL_VERSION}-x86-64-linux-binary.tar.bz2"
+          tar -xjf sbcl.tar.bz2
+          (cd "sbcl-${SBCL_VERSION}-x86-64-linux" && sudo sh install.sh)
+          rm -rf sbcl.tar.bz2 "sbcl-${SBCL_VERSION}-x86-64-linux"
+          sbcl --version
 
+      - name: Run the library tests
+        run: make test-lib
 
+      - name: Run the application tests
+        run: make test-app < /dev/null
+
+      # The executables are built with direct ASDF loads, which treat
+      # compiler warnings as errors. Each build gets its own cache,
+      # because ASDF doesn't recompile when only *FEATURES* changes.
+      - name: Build and run the portable executable
+        run: |
+          make clean
+          XDG_CACHE_HOME="$RUNNER_TEMP/cache-portable" make qvm
+          echo "H 0" | ./qvm
+
+      - name: Build and run the executable with SIMD intrinsics
+        run: |
+          make clean
+          XDG_CACHE_HOME="$RUNNER_TEMP/cache-intrinsics" make qvm QVM_FEATURES=qvm-intrinsics
+          echo "H 0" | ./qvm
+
+  docker:
+    name: Build the Docker image
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the image
+        run: docker build --build-arg SBCL_VERSION="$SBCL_VERSION" -t qvm .
+
+      - name: Run the image
+        run: echo "H 0" | docker run --rm -i qvm

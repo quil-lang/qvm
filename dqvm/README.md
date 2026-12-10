@@ -4,37 +4,24 @@
 
 ## Running
 
-Prerequisites:
+Install SBCL, Quicklisp, the native dependencies of the `qvm` library (including
+BLAS and LAPACK), and an MPI implementation with `mpicc` and `mpiexec` on `PATH`.
+The Quicklisp release of `cl-mpi` suffices; DQVM builds its additional bindings
+with the same MPI compiler. From this directory:
 
-* SBCL, Quicklisp, and buildapp
-* Open MPI
-* The `qvm` library and dependencies
-
-To build, do:
-
-```
-make
-```
-
-This will make an MPI-compatible binary called `dqvm`. Unfortunately, the binary currently needs to be installed on machines which also have a compiled implementation of `cl-mpi`, which can be obtained simply by doing
-
-```
-(ql:quickload :cl-mpi)
+```sh
+./scripts/build-dqvm2-sbcl
+printf 'X 0\nCNOT 0 1\n' > bell.quil
+mpiexec -n 2 ./dqvm bell.quil
 ```
 
-once on the machine of interest. (This is because `cl-mpi` makes a stub dynamic library which is evidently required to be loaded upon application startup.)
-
-To run locally, with `<n>` processes, do:
-
-```
-mpirun -np <n> --oversubscribe ./dqvm -e <quil-file>
-```
-
-To run on a cluster of `<n>` nodes, write out your hosts in a host file `<hostfile>`, and do:
-
-```
-mpirun -np <n> --hostfile <hostfile> ./dqvm -e <quil-file>
-```
+Set `SBCL` or `QUICKLISP_SETUP` to override the compiler or the default
+`~/quicklisp/setup.lisp`. The executable references native shared libraries,
+including the generated wrappers in the ASDF output cache. Keep them available
+at the same paths on all nodes and use the launcher for that MPI implementation.
+Each rank reads the Quil file (and any includes) and collectively saves the final
+state to `wavefunction.dat` in the working directory. Use a shared filesystem
+on a cluster.
 
 ## History
 

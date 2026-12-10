@@ -1,7 +1,11 @@
 # Heap space for QVM in MiB.
 QVM_WORKSPACE ?= 4096
 THIS_DIR:=$(dir $(realpath $(lastword $(MAKEFILE_LIST))))
-LISP_CACHE ?= `sbcl --noinform --non-interactive --eval '(princ asdf:*user-cache*)'`
+UNAME_S:=$(shell uname -s)
+# The probe loads ASDF itself, since an SBCL without init files
+# doesn't have it. The clean targets below refuse to run if this comes
+# back empty, since QVM_LISP_CACHE would then be this directory.
+LISP_CACHE ?= $(shell $(SBCL_BIN) --noinform --non-interactive --no-userinit --no-sysinit --eval '(require :asdf)' --eval '(princ asdf:*user-cache*)' 2>/dev/null)
 QVM_LISP_CACHE ?= $(LISP_CACHE)$(THIS_DIR)
 
 # QVM feature flags (in QVM_FEATURES)
@@ -54,12 +58,12 @@ ifeq ($(UNAME_S),Linux)
 ifeq ($(shell sed -n "s/^ID=//p" /etc/os-release),debian)
 	apt-get update && apt-get install -y git libblas-dev libffi-dev liblapack-dev libzmq3-dev
 else ifeq ($(shell sed -n "s/^ID=//p" /etc/os-release),ubuntu)
-	apt update && apt install -y git libblas-dev libffi-dev liblapack-dev libzmq3-dev
+	apt-get update && apt-get install -y git libblas-dev libffi-dev liblapack-dev libzmq3-dev
 else
-	echo "Centos-based platforms unsupported"
+	@echo "Only Debian and Ubuntu are supported by this target." >&2; exit 1
 endif
 else
-	echo "Non-Linux-based platforms unsupported"
+	@echo "Only Linux is supported by this target." >&2; exit 1
 endif
 
 dump-version-info:
@@ -128,27 +132,32 @@ uninstall:
 # TEST
 ###############################################################################
 
-testsafe:
-	sbcl --dynamic-space-size $(QVM_WORKSPACE) \
-		 --noinform --non-interactive \
+# The test targets use the headless runners, which run every test and
+# exit with a nonzero status if any test fails.
+
+# Run the tests with full safety. This uses its own compilation cache,
+# because ASDF doesn't recompile when only the policy changes.
+QVM_TESTSAFE_CACHE ?= /tmp/qvm-testsafe-cache
+testsafe: $(QUICKLISP_SETUP)
+	XDG_CACHE_HOME="$(QVM_TESTSAFE_CACHE)" $(QUICKLISP) \
 		 --eval "(sb-ext:restrict-compiler-policy 'safety 3)" \
 		 --eval "(sb-ext:restrict-compiler-policy 'debug 3)" \
 		 --eval '(ql:quickload :qvm-tests)' \
-		 --eval '(asdf:test-system :qvm)'
+		 --eval '(qvm-tests:run-qvm-tests :headless t)'
 
 test: test-lib test-app
 
 test-lib: QVM_FEATURES=qvm-intrinsics
-test-lib:
+test-lib: $(QUICKLISP_SETUP)
 	$(QUICKLISP) \
 		 --eval '(ql:quickload :qvm-tests)' \
-		 --eval '(asdf:test-system :qvm)'
+		 --eval '(qvm-tests:run-qvm-tests :headless t)'
 
 test-app: QVM_FEATURES=qvm-intrinsics
-test-app:
+test-app: $(QUICKLISP_SETUP)
 	$(QUICKLISP) \
 		 --eval '(ql:quickload :qvm-app-tests)' \
-		 --eval '(asdf:test-system :qvm-app)'
+		 --eval '(qvm-app-tests:run-qvm-app-tests :headless t)'
 
 test-ccl:
 	ccl --batch --eval '(ql:quickload :qvm)' --eval '(quit)'
@@ -167,16 +176,18 @@ clean:
 
 # Clean the Lisp cache, reindex local projects.
 clean-cache:
+	$(if $(strip $(LISP_CACHE)),,$(error Could not determine the Lisp cache directory))
 	@echo "Deleting $(LISP_CACHE)"
 	$(QUICKLISP) \
              --eval "(ql:register-local-projects)"
 	rm -rf "$(LISP_CACHE)"
 
 clean-qvm-cache:
+	$(if $(strip $(LISP_CACHE)),,$(error Could not determine the Lisp cache directory))
 	@echo "Deleting $(QVM_LISP_CACHE)"
 	$(QUICKLISP) \
 		--eval "(ql:register-local-projects)"
-	rm -rf $(QVM_LISP_CACHE)
+	rm -rf "$(QVM_LISP_CACHE)"
 
 clean-quicklisp:
 	@echo "Cleaning up old projects in Quicklisp"
@@ -190,16 +201,19 @@ cleanall: clean clean-cache clean-quicklisp
 # QUICKLISP UTILITES
 ###############################################################################
 
-# Download and install Quicklisp.
+# Download and install Quicklisp, and make it load at SBCL startup.
+# The init file is only extended with lines it doesn't already have.
+SBCLRC_LOAD_QUICKLISP='\#-quicklisp(let ((i(merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname))))(when(probe-file i)(load i)))'
+SBCLRC_LOCAL_PROJECTS='\#+quicklisp(push "$(dir $(patsubst %/,%,$(THIS_DIR)))" ql:*local-project-directories*)'
 quicklisp:
-	curl -o /tmp/quicklisp.lisp "http://beta.quicklisp.org/quicklisp.lisp"
-	sbcl --noinform --non-interactive \
-             --load /tmp/quicklisp.lisp \
-             --eval '(quicklisp-quickstart:install)'
-	echo >> ~/.sbclrc
-	echo '#-quicklisp(let ((i(merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname))))(when(probe-file i)(load i)))' >> ~/.sbclrc
-	echo "#+quicklisp(push \"$(shell pwd | xargs dirname)/\" ql:*local-project-directories*)" >> ~/.sbclrc
-	rm -f /tmp/quicklisp.lisp
+	test -f $(HOME)/quicklisp/setup.lisp || { \
+	  curl -fsSL -o /tmp/quicklisp.lisp "$(QUICKLISP_BOOTSTRAP_URL)" && \
+	  sbcl --noinform --non-interactive \
+	       --load /tmp/quicklisp.lisp \
+	       --eval '(quicklisp-quickstart:install)' && \
+	  rm -f /tmp/quicklisp.lisp; }
+	grep -qsF $(SBCLRC_LOAD_QUICKLISP) ~/.sbclrc || echo $(SBCLRC_LOAD_QUICKLISP) >> ~/.sbclrc
+	grep -qsF $(SBCLRC_LOCAL_PROJECTS) ~/.sbclrc || echo $(SBCLRC_LOCAL_PROJECTS) >> ~/.sbclrc
 
 # Update Quicklisp.
 deps: $(QUICKLISP_SETUP)

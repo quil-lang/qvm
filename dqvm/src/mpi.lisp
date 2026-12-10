@@ -4,27 +4,11 @@
 
 (in-package #:dqvm2)
 
-(defvar +rank+ nil "MPI rank in the MPI_COMM_WORLD communicator.")
-
-(defconstant +mpi-cflonum+ (ecase qvm::+octets-per-cflonum+
-                             (8 mpi::+mpi-complex+)
-                             (16 mpi::+mpi-double-complex+))
-  "Size (in octets) per amplitude.")
-
-(defun bcast (&key (value 0) (type '(unsigned-byte 64)))
-  "Broadcast a single VALUE of type ELEMENT-TYPE from MPI rank zero to all ranks. Returns the broadcasted VALUE."
-  (with-static-vector (array 1 :element-type type
-                               :initial-element value)
+(defun bcast (value)
+  "Broadcast an integer from rank zero and return it on every rank."
+  (with-static-vector (array 1 :element-type '(unsigned-byte 64) :initial-element value)
     (mpi-bcast array 0)
     (aref array 0)))
-
-(defun bcast-instructions (&optional (program nil))
-  "Broadcast instructions in PROGRAM and return vector of GATE-APPLICATION objects."
-  (if program
-      (let ((instructions (quil:parsed-program-executable-code program)))
-        (map 'vector 'string->instruction ; XXX do we need so many MAPs?
-             (mpi-broadcast-anything 0 :object (map 'vector 'instruction->string instructions))))
-      (map 'vector 'string->instruction (mpi-broadcast-anything 0))))
 
 (defun barrier (&optional (control-string nil) &rest format-arguments)
   "Enforce an MPI barrier."
@@ -32,28 +16,31 @@
     (apply #'format-log :debug control-string format-arguments))
   (mpi-barrier))
 
-(defmacro with-mpi-type-indexed-block ((new-type count blocklength displacements oldtype) &body body)
-  "Create a new MPI data type within the given scope."
-  `(mpi::with-foreign-results ((,new-type 'mpi:mpi-datatype))
-     (mpi::%mpi-type-create-indexed-block ,count ,blocklength ,displacements ,oldtype ,new-type)
-     (mpi::%mpi-type-commit ,new-type)
-     (unwind-protect
-          (progn
-            ,@body)
-       (mpi::%mpi-type-free ,new-type))))
+(defun check-mpi (code)
+  (unless (zerop code)
+    (error "MPI: ~A" (mpi-error-string code))))
 
-(defmacro with-mpi-type-indexed-blocks (bindings &body body)
-  (if bindings
-      `(with-mpi-type-indexed-block ,(first bindings)
-         (with-mpi-type-indexed-blocks ,(rest bindings)
-           ,@body))
-      `(progn
-         ,@body)))
+(defun abort-mpi-job (condition)
+  ;; Reporting can itself fail, particularly for a STORAGE-CONDITION.
+  (handler-case
+      (progn
+        (format *error-output* "~&DQVM rank ~D: ~A~%" (mpi-comm-rank) condition)
+        (finish-output *error-output*))
+    (serious-condition () nil))
+  (mpi-abort :errcode 1)
+  ;; A launcher may tear down the job asynchronously after MPI_Abort returns.
+  #+sbcl (sb-ext:exit :code 1 :abort t)
+  #-sbcl (uiop:quit 1))
 
-(defun mpi-get-count (status datatype)
-  "High level interface to MPI_Get_count."
-  (mpi::with-foreign-results ((count :int))
-    (mpi::%mpi-get-count status datatype count)))
+(defmacro with-open-mpi-file ((file filename &key output) &body body)
+  `(cffi:with-foreign-pointer (,file (dqvm-file-handle-size))
+     (check-mpi (dqvm-file-open *standard-communicator* (uiop:native-namestring ,filename)
+                                (boolean-bit ,output) ,file))
+     ;; A rank cannot collectively close a file while its peers are still
+     ;; transferring data. Abort at signal time; close only on normal exit.
+     (handler-bind ((serious-condition #'abort-mpi-job))
+       (multiple-value-prog1 (progn ,@body)
+         (check-mpi (dqvm-file-close ,file))))))
 
 (defclass requests ()
   ((count
@@ -77,7 +64,7 @@
 (defmethod initialize-instance :after ((requests requests) &rest initargs)
   (declare (ignore initargs))
 
-  (let ((ptr (cffi:foreign-alloc 'mpi::mpi-request ; XXX use QVM's allocation?
+  (let ((ptr (cffi:foreign-alloc 'mpi-request
                                  :count (total requests))))
     (setf (slot-value requests 'array-ptr) ptr)
     (trivial-garbage:finalize requests (lambda ()
@@ -89,11 +76,11 @@
 (defmethod get-next-request ((requests requests))
   (let ((count (request-count requests)))
 
-    (setf (slot-value requests 'count) (1+ count))
-    (if (< count (total requests))
-        (cffi:mem-aptr (array-ptr requests) 'mpi-request count)
-        (error "Number of available MPI_Requests exceeded."))))
+    (unless (< count (total requests))
+      (error "Number of available MPI_Requests exceeded."))
+    (incf (slot-value requests 'count))
+    (cffi:mem-aptr (array-ptr requests) 'mpi-request count)))
 
 (defmethod wait-all ((requests requests))
-  (mpi::%mpi-waitall (request-count requests) (array-ptr requests) (cffi:null-pointer))
+  (check-mpi (dqvm-wait-all (request-count requests) (array-ptr requests)))
   (reset-requests requests))

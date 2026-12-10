@@ -43,7 +43,7 @@
                 qvm::size_t len)))
         (loop :with dummy := nil
               :for seq :below 16
-              :for name := (format nil "TEST_A__~D" (mod seq 8)) ; Make sure we repeat names
+              :for name := (shared-memory-test-name "TEST_A" (mod seq 8)) ; Make sure we repeat names
               :do (setf dummy (qvm::make-posix-shared-memory name len))
                   (is (not (cffi:null-pointer-p (qvm::posix-shared-memory-pointer dummy))))
                   (write-char #\a) (finish-output)
@@ -71,7 +71,7 @@
       (loop :with vect := nil
             :with free := nil
             :for seq :below 16
-            :for name := (format nil "TEST_B__~D" (mod seq 8)) ; make sure we repeat names
+            :for name := (shared-memory-test-name "TEST_B" (mod seq 8)) ; make sure we repeat names
             :do (multiple-value-setq (vect free)
                   (qvm::make-shared-array name (* 2 1024 1024 1024) '(unsigned-byte 8)))
                 (write-char #\a) (finish-output)
@@ -100,7 +100,7 @@
           ;; per iteration.
           :with qvm := nil
           :for seq :below 16
-          :for name := (format nil "TEST_C__~D" (mod seq 8)) ; make sure we repeat names
+          :for name := (shared-memory-test-name "TEST_C" (mod seq 8)) ; make sure we repeat names
           :do (setf qvm (qvm:make-qvm big-qubit-amount :allocation name))
               (write-char #\a) (finish-output)
               (qvm::reset-quantum-state qvm) ; Do something with the

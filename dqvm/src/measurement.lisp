@@ -13,7 +13,7 @@
           (qvm:number-of-qubits qvm))
   (let* ((r (mt19937:random 1.0d0))
          (excited-probability (wavefunction-excited-state-probability (addresses qvm) (amplitudes qvm) q))
-         (cbit (mpi-broadcast-anything 0 :object (boolean-bit (<= r excited-probability)))))
+         (cbit (bcast (boolean-bit (<= r excited-probability)))))
 
     ;; Force the non-deterministic measurement.
     (force-measurement cbit q qvm excited-probability)
@@ -29,11 +29,12 @@
                  (qvm:probability (aref amplitudes offset))
                  (qvm:flonum 0)))))
 
-    (cffi:with-foreign-objects ((value :double)
-                                (probability :double))
-      (setf (cffi:mem-ref value :double) (parallel-reduction))
-      (mpi::%mpi-allreduce value probability 1 mpi:+mpi-double+ mpi:+mpi-sum+ mpi:*standard-communicator*)
-      (cffi:mem-ref probability :double))))
+    ;; cl-mpi's array reductions select the datatype by width, not by
+    ;; numeric type. Summing double-float bit patterns as integers is wrong.
+    (cffi:with-foreign-object (total :double)
+      (check-mpi (dqvm-sum-probability (coerce (parallel-reduction) 'double-float)
+                                       total *standard-communicator*))
+      (qvm:flonum (cffi:mem-ref total :double)))))
 
 (defun force-measurement (measured-value qubit qvm excited-probability)
   (let* ((wavefunction (amplitudes qvm))

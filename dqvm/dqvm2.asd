@@ -9,17 +9,15 @@
   :depends-on (
                ;; General utilities
                #:alexandria
-               ;; MPI bindings and extensions
+               ;; MPI bindings
                #:cl-mpi
-               #:cl-mpi-extensions
+               #:cffi
                ;; Quil parsing
-               (:version #:cl-quil "1.11.0")
+               (:version #:cl-quil/frontend "1.26.0")
                ;; Logging
                #:cl-syslog
-               ;; Command line argument parsing
-               #:command-line-arguments
                ;; Matrix algebra
-               (:version #:magicl "0.7.0")
+               #:magicl/ext-blas
                ;; Quantum virtual machine
                #:qvm
                ;; Allocation of C vectors
@@ -30,15 +28,12 @@
                #:sb-sprof
                )
   :defsystem-depends-on (#:cl-mpi-asdf-integration)
-  :class :mpi-program
-  :build-operation :static-program-op
-  :build-pathname "dqvm2"
-  :entry-point "dqvm2::entry-point"
   :pathname "src/"
   :serial t
   :components ((:file "package")
                (:file "utilities")
                (:file "permutation")
+               (:mpi-wrapper-file "mpi-wrapper")
                (:file "mpi")
                (:file "logging")
                (:file "global-addresses")

@@ -31,12 +31,12 @@
                   :documentation "A unary function taking a QVM and implementing Quil's WAIT logic. (The default does nothing and just warns.)")
    (gate-definitions :accessor gate-definitions
                      :initarg :gate-definitions
-                     :documentation "A table mapping gate names to their GATE-instance definition."))
+                     :documentation "A table mapping gate names to their GATE-instance definition. Standard gates not present in this table are looked up in the standard gate set."))
   (:default-initargs
    :classical-memory-subsystem (make-instance 'qvm:classical-memory-subsystem)
    :wait-function 'warning-wait-function
    ;; XXX FIXME: To be superseded by some notion of environments.
-   :gate-definitions (copy-hash-table cl-quil.frontend::**default-gate-definitions**))
+   :gate-definitions (make-hash-table :test 'equal))
   (:metaclass abstract-class)
   (:documentation "A mixin for quantum abstract machines making use of a classical memory subsystem and a program vector."))
 
@@ -99,17 +99,18 @@ This will not clear previously installed gates from the QVM."
         :do (setf (gethash (quil:gate-name gate) gate-table) gate)))
 
 (defun lookup-gate (qvm gate &key error)
-  "Look up the definition of the gate named GATE (a symbol or string) within the QVM. Return NIL if not found.
+  "Look up the definition of the gate named GATE (a symbol or string) within the QVM, falling back to the standard gates. Return NIL if not found.
 
 If ERROR is T, then signal an error when the gate wasn't found."
-  (let ((name (etypecase gate
-                (symbol (symbol-name gate))
-                (string gate))))
-    (multiple-value-bind (found-gate found?)
-        (gethash name (gate-definitions qvm))
-      (when (and error (not found?))
-        (error "Failed to find the gate named ~S" name))
-      found-gate)))
+  (let* ((name (etypecase gate
+                 (symbol (symbol-name gate))
+                 (string gate)))
+         (found-gate (or (gethash name (gate-definitions qvm))
+                         (alexandria:when-let ((definition (quil:lookup-standard-gate name)))
+                           (quil:gate-definition-to-gate definition)))))
+    (when (and error (null found-gate))
+      (error "Failed to find the gate named ~S" name))
+    found-gate))
 
 (defun load-program (qvm program &key (supersede-memory-subsystem nil))
   "Load the program PROGRAM into the quantum virtual machine QVM. If SUPERSEDE-MEMORY-SUBSYSTEM is true (default: NIL), then the memory subsystem will be recomputed for the QVM based off of the program."
@@ -141,7 +142,7 @@ If ERROR is T, then signal an error when the gate wasn't found."
          (lambda (c)
            (declare (ignore c))
            (invoke-restart 'continue))))
-    (setf program (quil:transform 'quil::patch-labels program)))
+    (setf program (quil:transform 'quil:patch-labels program)))
 
   ;; Load the code vector.
   (setf (program qvm) (quil:parsed-program-executable-code program))
