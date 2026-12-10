@@ -10,6 +10,7 @@
   (:import-from #:qvm
                 #:boolean-bit
                 #:defun-inlinable
+                #:measure
                 #:number-of-qubits
                 #:transition)
   (:export #:*default-block-size*
@@ -39,6 +40,7 @@
            #:global-addresses=
            #:inverse-permutation
            #:is-identity-permutation-p
+           #:load-wavefunction
            #:make-addresses
            #:make-addresses-like
            #:make-distributed-qvm

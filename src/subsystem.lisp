@@ -122,9 +122,13 @@ Note: Duplicate qubits are ignored."
      ;; We are factoring ψ = ψ′ ⊗ ϕ, where ψ′ is the larger qubit
      ;; system returned by this function, and ϕ is the qubit state of
      ;; QUBIT.
+     ;;
+     ;; The state of the subsystem only has bits for the qubits it
+     ;; contains, so QUBIT is the bit at its logical position.
      (let* ((ψ  (subsystem-state ss))
             (ψ′ (make-lisp-cflonum-vector (half (length ψ))))
-            (ϕ  (make-lisp-cflonum-vector 2)))
+            (ϕ  (make-lisp-cflonum-vector 2))
+            (logical-qubit (subsystem-physical-to-logical-qubit ss qubit)))
        (declare (type quantum-state ψ ψ′ ϕ))
        ;; Calculate the ancilla state ϕ, where the full state ψ assumed to look
        ;; like
@@ -139,9 +143,9 @@ Note: Duplicate qubits are ignored."
              :for ψⱼ := (aref ψ j)
              :for αⱼ := (abs ψⱼ)
              :when (< abs αⱼ)
-               :do (let* ((i  (ldb (byte 1 qubit) j))
+               :do (let* ((i  (ldb (byte 1 logical-qubit) j))
                           (Xi (- 1 i))
-                          (Xj (logxor j (ash 1 qubit))))
+                          (Xj (logxor j (ash 1 logical-qubit))))
                      (declare (type bit i Xi))
                      (setf abs         αⱼ
                            (aref ϕ i)  ψⱼ
@@ -162,15 +166,15 @@ Note: Duplicate qubits are ignored."
          (dotimes (j (length ψ))
            (cond
              ;; ... then examine al b0 |l0⟩ + ... al bn |ln⟩, and scale out al.
-             ((= larger-index (ldb (byte 1 qubit) j))
-              (setf (aref ψ′ (eject-bit j qubit)) (* rescale (aref ψ j))))
+             ((= larger-index (ldb (byte 1 logical-qubit) j))
+              (setf (aref ψ′ (eject-bit j logical-qubit)) (* rescale (aref ψ j))))
              ;; Also, we should be able to infer the value of
              ;;
              ;;     a(1-l) bj |(1-j)j⟩
              ;;
              ;; in ψ from a(1-l) / al * al bj. If this ever fails, the
              ;; ancilla is actually entangled.
-             ((not (quil:double= (aref ψ j) (* ratio (aref ψ (logxor j (ash 1 qubit))))))
+             ((not (quil:double= (aref ψ j) (* ratio (aref ψ (logxor j (ash 1 logical-qubit))))))
               (cerror "Continue anyway."
                       "Tried to disentagle qubit ~D that is actually entangled."
                       qubit)))))

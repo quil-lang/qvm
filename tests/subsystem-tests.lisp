@@ -112,3 +112,17 @@
       (is (phase= (qvm::subsystem-state ss101)
                   (qvm::subsystem-state new-state)))
       (is (phase= ejected-state (qvm::subsystem-state ss010))))))
+
+(deftest test-eject-qubit-from-gapped-subsystem ()
+  "Ejecting a qubit from a subsystem of non-contiguous qubits factors the state correctly."
+  (let* ((ss0 (qvm::make-subsystem :qubits #b001 :state (qvm::wf 1 2)))
+         (ss2 (qvm::make-subsystem :qubits #b100 :state (qvm::wf 3 4)))
+         (joined (qvm::join-subsystems ss0 ss2)))
+    (multiple-value-bind (rest ejected) (qvm::eject-qubit-from-subsystem joined 2)
+      (is (= #b001 (qvm::subsystem-qubits rest)))
+      ;; Each factor is determined up to a phase.
+      (flet ((same-state-p (a b)
+               (cflonum= 1 (abs (+ (* (conjugate (aref a 0)) (aref b 0))
+                                   (* (conjugate (aref a 1)) (aref b 1)))))))
+        (is (same-state-p (qvm::wf 3 4) ejected))
+        (is (same-state-p (qvm::wf 1 2) (qvm::subsystem-state rest)))))))

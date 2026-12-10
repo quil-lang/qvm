@@ -27,11 +27,14 @@
       (format-log :info "~A -> ~D" instr cbit))
     ret-qvm))
 
+(defmethod transition ((qvm distributed-qvm) (instr quil:measure))
+  (incf (qvm::pc qvm))
+  (qvm::measure-and-store qvm (quil:qubit-index (quil:measurement-qubit instr))
+                          (quil:measure-address instr)))
+
 (defmethod transition ((qvm distributed-qvm) (instr quil:reset))
   (declare (ignore instr))
-  (fill (amplitudes qvm) (qvm::cflonum 0))
-  (alexandria:when-let ((offset (offset (addresses qvm) 0)))
-    (setf (aref (amplitudes qvm) offset) (qvm::cflonum 1)))
+  (reset-wavefunction qvm)
   (incf (qvm::pc qvm))
   qvm)
 
@@ -41,11 +44,6 @@
     (multiple-value-bind (measured-qvm measured-bit)
         (measure qvm q)
       (when (= 1 measured-bit)
-        (let ((x-instr (aref (quil:parsed-program-executable-code
-                              (quil:parse-quil (format nil "X ~D" q)))
-                             0)
-                       ;; XXX Do something more elegant here.
-                       ))
-          (apply-distributed-gate qvm x-instr)))
+        (apply-distributed-gate qvm (quil:build-gate "X" nil q)))
       (setf (qvm::pc qvm) (1+ (qvm::pc measured-qvm)))
       qvm)))

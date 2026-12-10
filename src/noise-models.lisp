@@ -181,8 +181,12 @@
 (defmethod initialize-instance :after ((nm noise-model) &rest args)
   ;; Ensure the NOISE-RULES in the NOISE-MODEL are sorted according to priority order
   (declare (ignore args))
-  (let ((rules (noise-rules nm)))
-    (setf (slot-value nm 'noise-rules) (sort (copy-list rules) #'rule-priority>=))))
+  (setf (noise-rules nm) (noise-rules nm)))
+
+(defmethod (setf noise-rules) :around (rules (nm noise-model))
+  ;; Keep the NOISE-RULES sorted according to priority order, with
+  ;; rules of equal priority in the order given.
+  (call-next-method (stable-sort (copy-list rules) #'rule-priority>=) nm))
 
 (defun (setf qubit-povm) (povm noise-model qubit)
   "Set the POVM for a QUBIT in this NOISE-MODEL."
@@ -193,13 +197,37 @@
   "Returns a noise model with NOISE-RULES."
   (make-instance 'noise-model :noise-rules noise-rules))
 
+(defun compose-readout-povms (first-povm second-povm)
+  "Return the readout POVM of a measurement whose result is subject to the readout noise of FIRST-POVM followed by that of SECOND-POVM. Each POVM is given as a list (p(0|0) p(0|1) p(1|0) p(1|1))."
+  (destructuring-bind (b00 b01 b10 b11) first-povm
+    (destructuring-bind (a00 a01 a10 a11) second-povm
+      (list (+ (* a00 b00) (* a01 b10))
+            (+ (* a00 b01) (* a01 b11))
+            (+ (* a10 b00) (* a11 b10))
+            (+ (* a10 b01) (* a11 b11))))))
+
+(defun combine-readout-povms (nm1 nm2)
+  "Combine the readout POVMs of the noise models NM1 and NM2. A qubit with readout noise in both is subject to both."
+  (let ((povms (alexandria:copy-hash-table (readout-povms nm1))))
+    (maphash (lambda (qubit povm)
+               (let ((povm1 (gethash qubit povms)))
+                 (setf (gethash qubit povms)
+                       (if povm1 (compose-readout-povms povm1 povm) povm))))
+             (readout-povms nm2))
+    povms))
+
 (defun add-noise-models (nm1 nm2)
-  "Combines two noise models NM1 and NM2 by concatenating their rules. This way, either rule can be matched by an instruction."
-  (make-noise-model (append (noise-rules nm1) (noise-rules nm2))))
+  "Combines two noise models NM1 and NM2 by concatenating their rules. This way, either rule can be matched by an instruction. The readout noise of both models applies."
+  (make-instance 'noise-model
+                 :noise-rules (append (noise-rules nm1) (noise-rules nm2))
+                 :readout-povms (combine-readout-povms nm1 nm2)))
 
 (defun multiply-noise-models (nm1 nm2)
-  "Combines two noise models NM1 and NM2 in a way such that both set of rules, or one and not the other could be matched by an instruction."
-  (make-noise-model
+  "Combines two noise models NM1 and NM2 in a way such that both set of rules, or one and not the other could be matched by an instruction. The readout noise of both models applies."
+  (make-instance
+   'noise-model
+   :readout-povms (combine-readout-povms nm1 nm2)
+   :noise-rules
    (loop :for r1 :in (noise-rules nm1)
          :append (loop :for r2 :in (noise-rules nm2)
                        :collect (apply #'make-noise-rule

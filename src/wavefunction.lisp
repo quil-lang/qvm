@@ -287,8 +287,9 @@ up to amplitude ordering."
                   (Ux (matrix-multiply operator x)))
              (insert-amplitudes wavefunction Ux qubits address))
            nil))
-    (declare (dynamic-extent #'fast-multiply-in)
-             (inline fast-multiply-in))
+    ;; FAST-MULTIPLY-IN may be called by worker threads, so it isn't
+    ;; stack allocated.
+    (declare (inline fast-multiply-in))
 
     (map-complement-in-parallel
      #'fast-multiply-in
@@ -345,8 +346,9 @@ up to amplitude ordering."
       (t
        (flet ((multiply-by-operator (column)
                 (matrix-multiply matrix column)))
-         (declare (dynamic-extent #'multiply-by-operator)
-                  (inline multiply-by-operator))
+         ;; MULTIPLY-BY-OPERATOR may be called by worker threads, so
+         ;; it isn't stack allocated.
+         (declare (inline multiply-by-operator))
          (apply-operator #'multiply-by-operator wavefunction qubits))))))
 
 (declaim (ftype (function (quantum-state) (flonum 0)) %serial-norm))

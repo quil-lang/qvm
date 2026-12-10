@@ -23,7 +23,9 @@
 
 ;; This is the state protocol for extracting the state's vector of elements.
 (defgeneric state-elements (state)
-  (:documentation "Extract the state data from the STATE. This is AMPLITUDES for a PURE-STATE, or ELEMENTS-VECTOR for a DENSITY-MATRIX-STATE."))
+  (:documentation "Extract the state data from the STATE. This is AMPLITUDES for a PURE-STATE, or ELEMENTS-VECTOR for a DENSITY-MATRIX-STATE.
+
+The vector belongs to STATE. If it wasn't allocated on the Lisp heap, it's freed when STATE is garbage collected, so it may only be used while STATE is reachable."))
 
 ;; This is the state protocol for setting the initial state to the zero state.
 (defgeneric set-to-zero-state (state)

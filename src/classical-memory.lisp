@@ -73,8 +73,9 @@
     (error 'memory-index-out-of-bounds :index i :from a :to b :name name)))
 
 (defun check-classical-memory-bounds (i type-name mem)
-  (let ((actual-index (* i (size-of type-name))))
-    (assert-in-bounds actual-index 0 (memory-size mem) (quil-name type-name))))
+  ;; Check that the whole element, not just its first octet, lies
+  ;; within MEM.
+  (assert-in-bounds i 0 (floor (memory-size mem) (size-of type-name)) (quil-name type-name)))
 
 (defmethod print-object ((obj classical-memory) stream)
   (print-unreadable-object (obj stream :type t :identity t)
@@ -331,11 +332,10 @@ If BYPASS-SIZE-LIMIT is T (default: NIL), then the size limit dictated by **CLAS
              ;; Computation of a new CLASSICAL-MEMORY which aliases
              ;; ROOT-CLASSICAL-MEMORY.
              (aliasing-memory (%make-classical-memory
-                               (ceiling size 8) ; We can always safely
-                                                ; round this up if
-                                                ; everything
-                                                ; previously
-                                                ; bounds-checked fine.
+                               ;; A BIT alias may start partway
+                               ;; through an octet, so count the bits
+                               ;; before it too.
+                               (ceiling (+ size addl-offset-bits) 8)
                                (cffi:inc-pointer
                                 (memory-pointer root-classical-memory)
                                 offset-octets))))

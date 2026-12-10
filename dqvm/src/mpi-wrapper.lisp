@@ -36,6 +36,17 @@
 (defwrapper* dqvm-file-close :int ((file ("MPI_File *" :pointer)))
   "return MPI_File_close(file);")
 
+(defwrapper* dqvm-file-check-size :int
+    ((file ("MPI_File *" :pointer)) (writep :int) (size :long-long)
+     (comm ("MPI_Comm" mpi:mpi-comm)) (matches ("int *" :pointer)))
+  "*matches = 1;"
+  "if (writep) return MPI_File_set_size(*file, size);"
+  "MPI_Offset actual;"
+  "int rc = MPI_File_get_size(*file, &actual);"
+  "if (rc != MPI_SUCCESS) return rc;"
+  "int local = actual == size;"
+  "return MPI_Allreduce(&local, matches, 1, MPI_INT, MPI_MIN, comm);")
+
 (defwrapper* dqvm-file-transfer :int
     ((file ("MPI_File *" :pointer)) (writep :int) (offset :long-long) (buffer :pointer) (nbytes :int))
   "MPI_Status status;"

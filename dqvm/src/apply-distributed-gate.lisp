@@ -8,6 +8,7 @@
   "Number of blocks for the ranks to collectively work on during a single step within APPLY-DISTRIBUTED-GATE.")
 
 (defun apply-distributed-gate (qvm instr &key (blocks-per-chunk *default-blocks-per-chunk*))
+  (check-type blocks-per-chunk (integer 1))
   (let* ((addresses (addresses qvm))
          (amplitudes (amplitudes qvm))
          (scratch (scratch qvm))
@@ -15,6 +16,11 @@
          (global-addresses (global-addresses addresses))
          (number-of-processes (number-of-processes global-addresses))
 
+         (qubits (mapcar #'quil:qubit-index (quil:application-arguments instr)))
+         (dimension (ash 1 (length qubits)))
+         (matrix (apply #'quil:gate-matrix (quil:gate-application-gate instr)
+                        (mapcar (lambda (p) (qvm::force-parameter p qvm))
+                                (quil:application-parameters instr))))
          (next-permutation (qubit-permutation instr))
          (block-size (block-size addresses))
          (blocks-per-process (blocks-per-process addresses))
@@ -24,6 +30,13 @@
          (requests (make-instance 'requests :total (* 2 number-of-processes)))
          (all-recv-offsets (make-offset-arrays global-addresses))
          (all-send-offsets (make-offset-arrays global-addresses)))
+
+    (unless (and (= dimension (magicl:nrows matrix) (magicl:ncols matrix))
+                 (<= dimension block-size)
+                 (alexandria:setp qubits)
+                 (every (lambda (q) (< q (number-of-qubits qvm))) qubits))
+      (error 'qvm:invalid-instruction-encountered :instruction instr
+             :because "The gate needs distinct, valid qubits and a matrix that fits the DQVM block size."))
 
     (loop :for block-index :from 0 :below (1+ blocks-per-process) :by blocks-per-chunk
           :for start-offset := (* block-index block-size)
@@ -37,7 +50,7 @@
 
             (wait-all requests))
 
-    (compute-matrix-vector-products (quil:gate-matrix instr) scratch amplitudes 0 (length scratch))
+    (compute-matrix-vector-products matrix scratch amplitudes 0 (length scratch))
 
     (update-permutation next-permutation addresses)
 

@@ -38,6 +38,19 @@
   "A \"finalizer\" that does nothing. Used for objects managed by the GC."
   nil)
 
+(global-vars:define-global-var **finalizer-lock** (bt:make-lock "QVM finalizer lock")
+  "A lock that serializes the finalizers made by IDEMPOTENT-FINALIZER.")
+
+(defun idempotent-finalizer (finalizer)
+  "Return a finalizer that calls the finalizer FINALIZER the first time it is called, and does nothing after that. It may be called from any thread, as by the garbage collector and by code that frees memory explicitly."
+  (let ((finalized nil))
+    (lambda ()
+      (bt:with-lock-held (**finalizer-lock**)
+        (unless finalized
+          (setf finalized t)
+          (funcall finalizer)))
+      nil)))
+
 ;;; If we made this declaration on the DEFGENERIC, the type would get
 ;;; clobbered. We put this type here anyway, albeit commented out, so
 ;;; you know what the *real* type of this function should be.
@@ -49,7 +62,7 @@
 
     1. The allocated vector (a CFLONUM-VECTOR).
 
-    2. A finalizer thunk of type FINALIZER, which should be called when the memory is OK to be freed.
+    2. A finalizer thunk of type FINALIZER, which should be called when the memory is OK to be freed. Calling it more than once has no further effect.
 
 NOTE: Note that the finalizer may close over the allocated vector."))
 
@@ -90,9 +103,10 @@ NOTE: Note that the finalizer may close over the allocated vector."))
                                                 :element-type 'cflonum
                                                 :initial-element (cflonum 0))))
     (values vec
-            (lambda ()
-              (static-vectors:free-static-vector vec)
-              nil))))
+            (idempotent-finalizer
+             (lambda ()
+               (static-vectors:free-static-vector vec)
+               nil)))))
 
 
 ;;;;;;;;;;;;;;;;;;; POSIX Shared Memory Allocation ;;;;;;;;;;;;;;;;;;;

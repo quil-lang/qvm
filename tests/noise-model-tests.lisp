@@ -252,3 +252,25 @@
       (is (= 2 (length (qvm::operation-elements first-rule))))
       (is (= 2 (length (qvm::operation-elements second-rule))))
       (is (= 4 (length (qvm::operation-elements third-rule)))))))
+
+(deftest test-noise-model-combinations-keep-readout-povms ()
+  "Combining noise models combines their readout noise."
+  (let ((nm1 (qvm:make-noise-model nil))
+        (nm2 (qvm:make-noise-model nil)))
+    (setf (qvm::qubit-povm nm1 0) '(0.9d0 0.2d0 0.1d0 0.8d0)
+          (qvm::qubit-povm nm2 0) '(0.7d0 0.0d0 0.3d0 1.0d0)
+          (qvm::qubit-povm nm2 1) '(0.5d0 0.5d0 0.5d0 0.5d0))
+    (dolist (combine (list #'qvm:add-noise-models #'qvm:multiply-noise-models))
+      (let ((povms (qvm::readout-povms (funcall combine nm1 nm2))))
+        ;; The readout of qubit 0 goes through both POVMs.
+        (is (every #'double-float= '(0.63d0 0.14d0 0.37d0 0.86d0) (gethash 0 povms)))
+        (is (equal '(0.5d0 0.5d0 0.5d0 0.5d0) (gethash 1 povms)))
+        (qvm::check-all-povms (alexandria:hash-table-values povms))))))
+
+(deftest test-setf-noise-rules-sorts-by-priority ()
+  "Setting the rules of a noise model keeps them in priority order."
+  (let* ((low (qvm:make-noise-rule (qvm:make-noise-predicate (constantly t) 1 ':after)))
+         (high (qvm:make-noise-rule (qvm:make-noise-predicate (constantly t) 5 ':after)))
+         (nm (qvm:make-noise-model nil)))
+    (setf (qvm:noise-rules nm) (list low high))
+    (is (equal (list high low) (qvm:noise-rules nm)))))

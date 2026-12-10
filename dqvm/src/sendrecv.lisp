@@ -13,8 +13,7 @@
   (let ((number-of-processes (number-of-processes qvm))
         (ptr-data (static-vector-pointer (ecase action
                                            (send (amplitudes qvm))
-                                           (recv (scratch qvm)))))
-        (tag (qvm::pc qvm)))
+                                           (recv (scratch qvm))))))
 
     (loop :with real-end := (or (and end (min end number-of-processes)) number-of-processes)
           :for target-rank :from start :below real-end
@@ -23,7 +22,9 @@
           :when (plusp count) :do
 
             (check-mpi (dqvm-indexed-request ptr-data count offsets qvm::+octets-per-cflonum+
-                                             (boolean-bit (eq action 'send)) target-rank tag
+                                             ;; Exact peers, MPI ordering and WAIT-ALL before the next
+                                             ;; chunk allow the same tag even across jumps and loops.
+                                             (boolean-bit (eq action 'send)) target-rank 0
                                              *standard-communicator* (get-next-request requests))))))
 
 (defun post-mpi-irecv (qvm all-recv-offsets requests &key (start 0) end)

@@ -94,6 +94,10 @@
           ;; Reset the amplitudes.
           (qvm::reset-quantum-state qvm))
 
+        ;; Every trial starts with fresh classical memory, so that a
+        ;; trial can't observe values written by the previous one.
+        (qvm::reset-classical-memory qvm)
+
         ;; Run the program.
         (with-timeout (qvm:run qvm))
 

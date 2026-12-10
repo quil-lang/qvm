@@ -313,13 +313,17 @@ QUBITS should be a NAT-TUPLE of qubits representing the Hilbert space."
 
 ;;; For debugging, reset this with CLRHASH.
 (global-vars:define-global-var **apply-matrix-operator-functions**
-    (make-hash-table :test 'equal)
+    (make-hash-table :test 'equal
+                     #+sbcl :synchronized
+                     #+sbcl t)
   "A table mapping lists of qubit indexes representing Hilbert spaces to their compiled gate application functions.
 
 Keys have the form:
 
     (:gate &rest qubits)
     (:measure qubit)
+
+This table may be used by several threads at once. If two threads compile the same function concurrently, either result may be kept.
 ")
 
 (defun find-or-make-apply-matrix-operator-function (qubits)
@@ -559,32 +563,37 @@ If the gate can't be compiled, return (VALUES NIL NIL).")
   (format stream "{ MEASURE-ALL to ~D location~:P }"
           (length (measure-all-storage instr))))
 
-(defun measure-chain-at (i code)
-  "Is there a measure chain at I in CODE?"
-  (loop :with n := 0
-        :for k :from i :below (length code)
-        :for isn := (elt code k)
-        :do (if (typep isn 'quil:measurement)
-                (incf n)
-                (loop-finish))
-        :finally (return n)))
+(defun jump-targets (code)
+  "Return a hash table whose keys are the positions in CODE that its jumps lead to. The labels of the jumps must have been resolved to positions, as LOAD-PROGRAM does."
+  (let ((targets (make-hash-table)))
+    (loop :for isn :across code
+          :when (typep isn 'quil:jump)
+            :do (setf (gethash (quil:jump-label isn) targets) t))
+    targets))
+
+(defun measure-chain-at (i code &optional (jump-targets (make-hash-table)))
+  "Return the number of consecutive measurements in CODE starting at I. The chain doesn't extend to a position in the hash table JUMP-TARGETS, because jumping there must skip the measurements before it."
+  (loop :for k :from i :below (length code)
+        :while (and (typep (elt code k) 'quil:measurement)
+                    (or (= k i) (not (gethash k jump-targets))))
+        :count t))
 
 (defun find-measure-chains (n code)
-  "Find measure chains containing all qubits 0 <= q < n."
-  (let ((chains nil))
-    (loop :for i :below (length code)
-          :for chain := (measure-chain-at i code)
-          :when (plusp chain)
-            :do (progn
-                  (unless (< chain n)
-                    (let ((measures (subseq code i (+ i chain))))
-                      (loop :with bitset := 0
-                            :for m :across measures
-                            :for q := (quil:qubit-index (quil:measurement-qubit m))
-                            :do (setf (ldb (byte 1 q) bitset) 1)
-                            :finally (when (= bitset (1- (expt 2 n)))
-                                       (push (cons i measures) chains)))))
-                  (incf i chain)))
+  "Find measure chains containing all qubits 0 <= q < n. Return a list of conses (START . CHAIN), where CHAIN is a vector of the measurements starting at the position START. Programs may jump to the start of a chain, but not into it."
+  (let ((chains nil)
+        (jump-targets (jump-targets code))
+        (i 0))
+    (loop :while (< i (length code))
+          :do (let ((chain (measure-chain-at i code jump-targets)))
+                (when (and (plusp chain) (<= n chain))
+                  (let ((measures (subseq code i (+ i chain))))
+                    (loop :with bitset := 0
+                          :for m :across measures
+                          :for q := (quil:qubit-index (quil:measurement-qubit m))
+                          :do (setf (ldb (byte 1 q) bitset) 1)
+                          :finally (when (= bitset (1- (expt 2 n)))
+                                     (push (cons i measures) chains)))))
+                (incf i (max 1 chain))))
     (nreverse chains)))
 
 (defun measure-chain-to-instruction (chain)

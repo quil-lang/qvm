@@ -161,12 +161,6 @@
      qam
      measured-bits)))
 
-(defun sample-wavefunction-as-distribution-in-parallel (wf p)
-  (sample-wavefunction-as-distribution wf
-                                       (make-array 1
-                                                   :initial-element p
-                                                   :element-type 'flonum)))
-
 (declaim (ftype (function (alexandria:non-negative-fixnum alexandria:non-negative-fixnum) alexandria:non-negative-fixnum) midpoint)
          (inline midpoint))
 (defun midpoint (a b)
@@ -179,7 +173,7 @@
 (defun sample-wavefunction-as-distribution-in-parallel-truly (wf p)
   "Sample the wavefunction as if it was a probability distribution.
 
-Specifically, let C(b) = \sum_{k=0}^{b} |wf[k]|^2. Compute the smallest b' such that C(b') > p."
+Specifically, let C(b) = \sum_{k=0}^{b} |wf[k]|^2. Compute the smallest b' such that C(b') > p. If there is none, which can only happen if rounding left the total probability at or below P, then b' is the last basis state of nonzero probability. Either way, b' has nonzero probability."
   (declare #.*optimize-briskly*
            (type quantum-state wf)
            (type flonum p))
@@ -222,6 +216,11 @@ Specifically, let C(b) = \sum_{k=0}^{b} |wf[k]|^2. Compute the smallest b' such 
                  ;; We found it, update interval to lower half
                  (t
                   (setf max mid)))))
+    ;; If rounding left the total probability at or below P, then
+    ;; the search ended at the last basis state, whatever its
+    ;; probability. Choose the last one with nonzero probability.
+    (loop :while (and (plusp min) (zerop (probability (aref wf min))))
+          :do (decf min))
     min))
 
 
@@ -243,69 +242,39 @@ updated list of measured bits."
                          (perturb-measurement c p00 p01 p10 p11))
                        c))))
 
+(declaim (inline sample-cumulative-distribution))
+(defun sample-cumulative-distribution (cdf &optional (r (random 1.0d0)))
+  "Choose an index of the cumulative distribution function CDF, a nondecreasing vector whose last element is the total probability, with probability proportional to the mass at that index, using the uniform random number R in [0, 1). An index with no mass is never chosen."
+  (declare #.*optimize-briskly*
+           (type (simple-array flonum (*)) cdf)
+           (type flonum r))
+  (let* ((last (1- (length cdf)))
+         ;; Scale the draw by the total probability, which rounding
+         ;; may have moved away from one.
+         (p (* (aref cdf last) r))
+         (lo 0)
+         (hi last))
+    (declare (type flonum p)
+             (type alexandria:non-negative-fixnum lo hi))
+    ;; Find the smallest index whose cumulative probability exceeds P.
+    (loop :until (= lo hi)
+          :do (let ((mid (midpoint lo hi)))
+                (if (< p (aref cdf mid))
+                    (setf hi mid)
+                    (setf lo (1+ mid)))))
+    ;; Only rounding can make P reach the total probability, in which
+    ;; case choose the last index with mass.
+    (loop :while (and (plusp lo) (= (aref cdf lo) (aref cdf (1- lo))))
+          :do (decf lo))
+    lo))
+
 (defun sample-wavefunction-multiple-times (wf num-samples)
   "Produce NUM-SAMPLES bitstring samples of the wavefunction WF according to its interpretation as a probability distribution."
   (declare #.*optimize-briskly*
            (type quantum-state wf)
            (type alexandria:non-negative-fixnum num-samples))
-  (loop :with cdf := (cumulative-distribution-function wf)
-        :with samples := (make-array num-samples :element-type 'amplitude-address
-                                                 :initial-element 0)
-        :for trial :below num-samples
-        :for p := (random 1.0d0)
-        :do (setf (aref samples trial)
-                  (loop :with min := 0
-                        :with max := (1- (length wf))
-                        :for mid := (midpoint min max)
-                        ;; We write the binary search in the following
-                        ;; way for the following reasons:
-                        ;;
-                        ;;     * We do not rely on the implementation
-                        ;;       of MIDPOINT, except that
-                        ;;
-                        ;;         A < (MIDPOINT A B) < B
-                        ;;
-                        ;;       provided B - A > 1.
-                        ;;
-                        ;;     * We ensure that every iteration of the
-                        ;;       loop will either reduce the size of
-                        ;;       the interval (i.e., B - A diminishes
-                        ;;       in size), or we terminate.
-                        ;;
-                        ;;     * We don't depend on (AREF CDF MIN)
-                        ;;       being the same as (AREF CDF MID) in
-                        ;;       the case that our interval reduced to
-                        ;;       one of length 1.
-                        ;;
-                        ;;     * We only do lookups in CDF as needed.
-                        :do (cond
-                              ((= min max)       (return min))
-                              ((= 1 (- max min)) (return (if (< (aref cdf min) p)
-                                                             max
-                                                             min)))
-                              ((< (aref cdf mid) p) (setf min mid))
-                              (t                    (setf max mid)))))
-        :finally (return samples)))
-
-;; XXX: Note that this doesn't follow the API of the above exactly,
-;; since PS is a vector and not a single number.
-(defun sample-wavefunction-as-distribution (wf ps)
-  "Implementation of SAMPLE-WAVEFUNCTION-AS-DISTRIBUTION-IN-PARALLEL-TRULY, un-parallelized,
- but for every probability in the PS (type: (VECTOR FLONUM)). Return a
- vector of sampled amplitude addresses."
-  (declare #.*optimize-briskly*
-           (type quantum-state wf)
-           (type (vector flonum) ps))
-  (let* ((cumsum (flonum 0))
-         (len (length ps))
-         (sampled-indices (make-array len :initial-element 0
-                                          :element-type 'amplitude-address)))
-    (declare (type flonum cumsum)
-             (type alexandria:array-length len)
-             (type (simple-array amplitude-address (*)) sampled-indices))
-    (dotimes (idx (length wf) sampled-indices)
-      (incf cumsum (probability (aref wf idx)))
-      (loop :with i :of-type alexandria:array-index := 0
-            :while (and (< i len) (< (aref ps i) cumsum))
-            :do (setf (aref sampled-indices i) idx)
-                (incf i)))))
+  (let ((cdf (cumulative-distribution-function wf))
+        (samples (make-array num-samples :element-type 'amplitude-address
+                                         :initial-element 0)))
+    (dotimes (trial num-samples samples)
+      (setf (aref samples trial) (sample-cumulative-distribution cdf)))))

@@ -287,13 +287,14 @@ Return a POSIX-SHARED-MEMORY object."
                                   length
                                   element-type)
       (values vec 
-              (lambda ()
-                ;; Order matters!
-                (funcall vec-finalizer)
-                (funcall shm-finalizer)
-                ;; Be consistent with the FINALIZER type defined
-                ;; elsewhere.
-                nil)))))
+              (idempotent-finalizer
+               (lambda ()
+                 ;; Order matters!
+                 (funcall vec-finalizer)
+                 (funcall shm-finalizer)
+                 ;; Be consistent with the FINALIZER type defined
+                 ;; elsewhere.
+                 nil))))))
 
 ;;; Plug in to the allocation interface defined in "allocator.lisp".
 (defmethod allocate-vector ((descr posix-shared-memory-allocation))

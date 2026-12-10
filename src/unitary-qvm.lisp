@@ -103,13 +103,20 @@ This method of simulation precludes the usage of measurement."))
 (defun unitary-qvm-underlying-matrix (qvm)
   "Get the underlying matrix associated with the current state of the unitary qvm.
 
-NOTE: This is a magicl wrapper to the underlying QVM storage. Mutate with caution!"
+NOTE: This is a magicl wrapper to the underlying QVM storage. Mutate with caution! The storage remains valid as long as the wrapper is reachable."
   (check-type qvm unitary-qvm)
-  (let ((n (expt 2 (number-of-qubits qvm))))
-    (magicl:make-tensor 'magicl:matrix/complex-double-float
-                        (list n n)
-                        :storage (amplitudes qvm)
-                        :layout :column-major)))
+  (let* ((n (expt 2 (number-of-qubits qvm)))
+         (state (state qvm))
+         (matrix (magicl:make-tensor 'magicl:matrix/complex-double-float
+                                     (list n n)
+                                     :storage (amplitudes qvm)
+                                     :layout :column-major)))
+    ;; Storage outside of the Lisp heap is freed when STATE is
+    ;; finalized, so keep STATE alive for as long as MATRIX is.
+    (unless (and (slot-boundp state 'allocation)
+                 (typep (allocation state) 'lisp-allocation))
+      (tg:finalize matrix (lambda () (identity state) nil)))
+    matrix))
 
 
 (defmethod reset-quantum-state ((qvm unitary-qvm))

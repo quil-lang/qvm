@@ -108,6 +108,29 @@
             :for q := (qvm:run-program (cl-quil:qubits-needed p) p)
             :do (is (double-float= 1 (sqrt (reduce #'+ (qvm::amplitudes q) :key #'probability))))))))
 
+(deftest test-measure-chain-compilation-with-jumps ()
+  "A chain of measurements is compiled only if programs can't jump into the middle of it."
+  (flet ((compiled-code (program)
+           (let ((qvm (qvm:make-qvm 2)))
+             (qvm:load-program qvm (quil:parse-quil program))
+             (qvm::compile-measure-chains (qvm::program qvm) 2))))
+    (is (typep (aref (compiled-code "JUMP @m; X 0; LABEL @m; MEASURE 0; MEASURE 1") 2)
+               'qvm::measure-all))
+    (is (typep (aref (compiled-code "JUMP @m; MEASURE 0; LABEL @m; MEASURE 1") 2)
+               'quil:measure-discard)))
+  (let ((qvm::*compile-measure-chains* t))
+    (with-execution-modes (:compile :interpret)
+      (let ((qvm (qvm:run-program 2 (with-output-to-quil
+                                      "DECLARE ro BIT[2]"
+                                      "X 0"
+                                      "X 1"
+                                      "JUMP @middle"
+                                      "MEASURE 0 ro[0]"
+                                      "LABEL @middle"
+                                      "MEASURE 1 ro[1]"))))
+        (is (= 0 (qvm:memory-ref qvm "ro" 0)))
+        (is (= 1 (qvm:memory-ref qvm "ro" 1)))))))
+
 (defun test-range (program repetitions percent-zeros percent-ones &key (tolerance 0.05))
   (let ((q (qvm:make-qvm (cl-quil:qubits-needed program)
                          :classical-memory-model
@@ -267,3 +290,26 @@
   (signals error (qvm:measure (qvm:make-qvm 1) -1))
   (signals error (qvm:measure (qvm:make-qvm 1) 1))
   (not-signals error (qvm:measure (qvm:make-qvm 1) 0)))
+
+(deftest test-sampling-avoids-zero-probability-states ()
+  "Samplers never choose a basis state with zero probability, even at the extremes of the random draw."
+  (let ((cdf (qvm::cumulative-distribution-function (make-vector 4 0 1 0 0))))
+    (is (= 1 (qvm::sample-cumulative-distribution cdf 0.0d0)))
+    (is (= 1 (qvm::sample-cumulative-distribution cdf (- 1 double-float-epsilon)))))
+  ;; A total probability rounded below one.
+  (let ((cdf (make-array 3 :element-type 'qvm:flonum :initial-contents '(0.5d0 0.999d0 0.999d0))))
+    (is (= 0 (qvm::sample-cumulative-distribution cdf 0.0d0)))
+    (is (= 1 (qvm::sample-cumulative-distribution cdf 0.6d0)))
+    (is (= 1 (qvm::sample-cumulative-distribution cdf (- 1 double-float-epsilon)))))
+  (is (= 0 (qvm::sample-wavefunction-as-distribution-in-parallel-truly (make-vector 2 1 0) 1.0d0)))
+  (is (every (lambda (i) (= i 1))
+             (qvm::sample-wavefunction-multiple-times (make-vector 4 0 1 0 0) 100))))
+
+(deftest test-parallel-sums-are-reproducible ()
+  "Parallel sums don't depend on the order in which workers finish."
+  (let* ((n (expt 2 (1+ qvm::*qubits-required-for-parallelization*)))
+         (v (qvm::make-lisp-cflonum-vector n)))
+    (dotimes (i n)
+      (setf (aref v i) (qvm:cflonum (/ (1+ (mod (* i 7919) 1009)) 1009.0d0))))
+    (let ((sum (qvm::psum #'qvm:probability v)))
+      (is (loop :repeat 20 :always (= sum (qvm::psum #'qvm:probability v)))))))

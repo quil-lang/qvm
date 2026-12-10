@@ -31,6 +31,7 @@
                #:ieee-floats
                ;; Parallelization utilities
                #:lparallel
+               #:bordeaux-threads
                ;; Matrix algebra
                (:version #:magicl/core "0.9.0")
                #:magicl/ext-lapack

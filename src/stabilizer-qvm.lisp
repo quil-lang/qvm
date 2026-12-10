@@ -17,7 +17,7 @@
 Gates are distinct objects for distinct gate definitions, so a gate defined differently by different programs doesn't conflate them.")
 
 (global-vars:define-global-var **clifford-operations**
-    (clifford:make-clifford-hash-table)
+    (clifford:make-clifford-hash-table :synchronized t)
   "Map a CLIFFORD to a compiled tableau function.")
 
 (defclass stabilizer-qvm (classical-memory-mixin)
@@ -177,7 +177,7 @@ Gates are distinct objects for distinct gate definitions, so a gate defined diff
         (setf (aref code i)
               (apply #'make-clifford-application
                      (clifford:random-clifford arity)
-                     (loop :for q :from (1- arity) :downto 0 :collect q)))))
+                     (random-qubits arity (1- num-qubits))))))
     (when measure
       (dotimes (i num-qubits)
         (let ((j (+ length i)))

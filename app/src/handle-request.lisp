@@ -7,12 +7,24 @@
 (defun process-quil (quil)
   "Prepare the PARSED-PROGRAM QUIL for more efficient execution. Currently this only includes remapping the qubits to a minimal sequential set from 0 to (num-qubits-used - 1). Return two values: the processed Quil code and the mapping vector.
 
-The mapping vector V specifies that the qubit as specified in the program V[i] has been mapped to qubit i."
+The mapping vector V specifies that the qubit as specified in the program V[i] has been mapped to qubit i.
+
+The qubits of a persistent wavefunction are physical, and programs act on them across requests, so they are not remapped. In that case, the mapping vector is NIL."
+  (when **persistent-wavefunction**
+    (return-from process-quil (values quil nil)))
   (let* ((mapping (cl-quil.frontend:compute-qubit-mapping quil))
          (trivial-mapping-p
            (loop :for x :across mapping
                  :for i :from 0
                  :always (= x i))))
+    ;; Wavefunctions and probabilities are reported in terms of the
+    ;; renumbered qubits, so their order must be preserved, as
+    ;; documented in qvm(1).
+    (assert (loop :for i :from 1 :below (length mapping)
+                  :always (< (aref mapping (1- i)) (aref mapping i)))
+            ()
+            "The qubit mapping ~A doesn't preserve the order of the qubits."
+            mapping)
     (unless trivial-mapping-p
       (format-log "Mapping qubits: ~{~A~^, ~}"
                   (loop :for x :across mapping
@@ -22,10 +34,11 @@ The mapping vector V specifies that the qubit as specified in the program V[i] h
       (quil:transform 'quil:compress-qubits quil))
     (values quil mapping)))
 
-(defun get-random-state (arg)
-  (etypecase arg
-    (null (qvm:seeded-random-state nil))
-    (unsigned-byte (qvm:seeded-random-state arg))))
+(defun get-random-state (seed)
+  "Return a new random state for a request. If the request provides SEED, which must be a non-negative integer, the random state is reproducible."
+  (unless (or (null seed) (typep seed '(integer 0)))
+    (error "The rng-seed must be a non-negative integer, not ~S." seed))
+  (qvm:seeded-random-state seed))
 
 (defun check-required-fields (hash-table &rest fields)
   (dolist (field fields t)
