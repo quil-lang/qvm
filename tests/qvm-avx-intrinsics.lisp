@@ -6,6 +6,7 @@
 
 (deftest test-avx2-simple-matrix-mult ()
   "Test basic matrix multiplication using AVX2."
+  (skip-unless (qvm::avx2-supported-p))
   (let* ((mat (make-array '(2 2) :initial-contents '((#C(1d0 2d0) #C(3d0 4d0)) (#C(5d0 6d0) #C(7d0 8d0)))))     
          (a #C(1d0 2d0))
          (b #C(3d0 4d0))
@@ -24,6 +25,7 @@
 
 (deftest test-avx2-matmul2-vector-simd ()
   "Test that matmul2-vector-simd multiplies vectors correctly"
+  (skip-unless (qvm::avx2-supported-p))
   (let ((mat (make-array '(2 2) :element-type '(complex double-float) :initial-contents '((#C(1d0 2d0) #C(3d0 4d0)) (#C(5d0 6d0) #C(7d0 8d0)))))     
          (vec (make-array '(2) :element-type '(complex double-float) :initial-contents '(#C(1d0 2d0) #C(3d0 4d0))))
          (res (make-array '(2) :element-type '(complex double-float) :initial-contents '(#C(-10d0 28d0) #C(-18d0 68d0)))))
@@ -32,6 +34,7 @@
 
 (deftest test-avx2-matmul2-random ()
   "Test avx version of matmul4 by comparing to normal one 100 times"
+  (skip-unless (qvm::avx2-supported-p))
   (let ((mat (make-array '(2 2) :element-type '(complex double-float)))
         (vec1 (make-array '(2) :element-type '(complex double-float)))
         (vec2 (make-array '(2) :element-type '(complex double-float))))
@@ -50,6 +53,7 @@
 
 (deftest test-avx2-matmul4-random ()
   "Test avx version of matmul4 by comparing to normal one 100 times"
+  (skip-unless (qvm::avx2-supported-p))
   (let ((mat (make-array '(4 4) :element-type '(complex double-float)))
         (vec1 (make-array '(4) :element-type '(complex double-float)))
         (vec2 (make-array '(4) :element-type '(complex double-float))))
@@ -67,7 +71,8 @@
   nil)
 
 (deftest test-avx2-kernels-match-reference ()
-  "The AVX2 kernels apply dense operators on one or two qubits like explicit summation does, serially and in parallel."
+  "The AVX2 kernels, like the portable ones, apply dense operators on one or two qubits like explicit summation does, serially and in parallel."
+  (skip-unless (qvm::avx2-supported-p))
   (let ((*random-state* (sb-ext:seed-random-state 1414)))
     (dotimes (trial 12)
       (let* ((k (1+ (random 2)))
@@ -76,8 +81,10 @@
              (matrix (random-matrix k))
              (wf (random-state-vector n))
              (expected (reference-apply-operator matrix wf qubits)))
-        (dolist (threshold '(30 1))
-          (let ((qvm:*qubits-required-for-parallelization* threshold)
-                (result (copy-seq wf)))
-            (qvm:apply-matrix-operator matrix result (apply #'qvm::nat-tuple qubits))
-            (is (> 1d-12 (max-difference expected result)))))))))
+        (dolist (avx2 '(t nil))
+          (dolist (threshold '(30 1))
+            (let ((qvm::*avx2-kernels* avx2)
+                  (qvm:*qubits-required-for-parallelization* threshold)
+                  (result (copy-seq wf)))
+              (qvm:apply-matrix-operator matrix result (apply #'qvm::nat-tuple qubits))
+              (is (> 1d-12 (max-difference expected result))))))))))

@@ -375,7 +375,7 @@ features specified by the `*features*` flag in lisp.
 
 | Feature Flag      | Description                                                                                                                                      |
 |-------------------|--------------------------------------------------------------------------------------------------------------------------------------------------|
-| `qvm-intrinsics` | Enable assembly intrinsics in the build, enabling optimized functions based on processor support. Currently supports AVX2 matrix multiplication. |
+| `qvm-intrinsics` | Enable assembly intrinsics in the build (SBCL on x86-64 only). Currently, these are kernels for dense gates on one or two qubits that use AVX2 and FMA instructions. They are only used if the processor that runs the QVM supports these instructions, so a QVM built on one machine can run on another. |
 
 ## Building QVM with Feature Flags
 
