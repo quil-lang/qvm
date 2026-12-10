@@ -44,6 +44,28 @@ Uses AVX2 features."
   (%matmul4-simd-half m0r m1r m2r m3r m0i m1i m2i m3i a0 a1 a2 a3))
 (declaim (notinline matmul4-simd-half))
 
+(declaim (inline matmul2-simd-indexed))
+(defun matmul2-simd-indexed (vyr vyi xzr xzi vector i0 i1)
+  "Like MATMUL2-SIMD, but multiply the vector of the elements I0 and I1 of the complex double-float VECTOR. The indexes aren't checked.
+
+Uses AVX2 features."
+  (%matmul2-simd-indexed vyr vyi xzr xzi vector i0 i1))
+(declaim (notinline matmul2-simd-indexed))
+
+(declaim (inline matmul4-simd-half-indexed))
+(defun matmul4-simd-half-indexed (m0r m0i m1r m1i m2r m2i m3r m3i vector i0 i1 i2 i3)
+  "Like MATMUL4-SIMD-HALF, but multiply the vector of the elements I0, I1, I2 and I3 of the complex double-float VECTOR. The indexes aren't checked.
+
+Uses AVX2 features."
+  (%matmul4-simd-half-indexed m0r m0i m1r m1i m2r m2i m3r m3i vector i0 i1 i2 i3))
+(declaim (notinline matmul4-simd-half-indexed))
+
+(declaim (inline vzeroupper))
+(defun vzeroupper ()
+  "Zero the upper halves of the AVX registers. Call this when done with AVX instructions: SBCL's other floating-point code uses legacy SSE instructions, which are slow while the upper halves are in use."
+  (%vzeroupper))
+(declaim (notinline vzeroupper))
+
 ;;; Test Functions & Examples
 
 (defun matmul2-vector-simd (mat vec)

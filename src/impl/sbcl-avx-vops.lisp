@@ -40,6 +40,22 @@
     (movable flushable always-translatable)
   :overwrite-fndb-silently t)
 
+(defknown (%matmul2-simd-indexed) (d4 d4 d4 d4 (simple-array cdf (*)) sb-int:index sb-int:index)
+    (values cdf cdf)
+    (flushable always-translatable)
+  :overwrite-fndb-silently t)
+
+(defknown (%matmul4-simd-half-indexed) (d4 d4 d4 d4 d4 d4 d4 d4 (simple-array cdf (*))
+                                        sb-int:index sb-int:index sb-int:index sb-int:index)
+    (values cdf cdf)
+    (flushable always-translatable)
+  :overwrite-fndb-silently t)
+
+(defknown (%vzeroupper) ()
+    (values &optional)
+    (always-translatable)
+  :overwrite-fndb-silently t)
+
 ;;; VOP definitions
 ;;
 ;; NOTE: All registers are expressed highest to lowest place values (indices [3 2 1 0])
@@ -354,3 +370,154 @@ dest = [ src[0] src[1] src[0] src[1] ]"
                 (inst vextractf128 p acc #xFF)       ; p = [ acc[3] acc[2] ]
                 (inst vextractf128 q acc #x00))))    ; q = [ acc[1] acc[0] ]
 
+;; complex-double-element
+;;
+;; The effective address of the element INDEX (a TN holding a fixnum)
+;; of the simple array of complex doubles VECTOR
+;;
+(defun qvm-intrinsics::complex-double-element (vector index)
+  (ea (- (* vector-data-offset n-word-bytes) other-pointer-lowtag)
+      vector index (ash 16 (- n-fixnum-tag-bits))))
+
+;; matmul2-simd-indexed
+;;
+;; Like matmul2-simd, but loads the column vector from an array
+;;
+;; ARGS:
+;;   m0r, m0i, m1r, m1i: Packed real/imag vectors from 2x2matrix-to-simd
+;;   vector: Simple array of complex doubles
+;;   i0, i1: Indexes of the components of the column vector in VECTOR
+;;
+;; RESULT:
+;;   p, q: Components of 2x1 complex double matrix result
+;;
+;; NOTE: SBCL loads complex doubles with legacy SSE instructions. While
+;; the upper halves of the YMM registers are in use, these depend on
+;; the upper halves of their destinations, so that each iteration of a
+;; loop of matmul2-simd waits for the previous one. The VEX-encoded
+;; broadcasts used here instead don't.
+;;
+(define-vop (qvm-intrinsics::matmul2-simd-indexed)
+  (:translate qvm-intrinsics::%matmul2-simd-indexed)
+  (:policy :fast-safe)
+  (:args (m0r :scs (double-avx2-reg))
+         (m0i :scs (double-avx2-reg))
+         (m1r :scs (double-avx2-reg))
+         (m1i :scs (double-avx2-reg))
+         (vector :scs (descriptor-reg))
+         (i0 :scs (any-reg))
+         (i1 :scs (any-reg)))
+  (:arg-types simd-pack-256-double
+              simd-pack-256-double
+              simd-pack-256-double
+              simd-pack-256-double
+              simple-array-complex-double-float
+              tagged-num
+              tagged-num)
+  (:results (p :scs (complex-double-reg))
+            (q :scs (complex-double-reg)))
+  (:result-types complex-double-float complex-double-float)
+  (:temporary (:sc double-avx2-reg) aa0 aa1 acc)
+  (:generator 6
+              (flet ((broadcast (dest index)
+                       (inst vbroadcastf128 dest (qvm-intrinsics::complex-double-element vector index))))
+                (broadcast aa0 i0)
+                (broadcast aa1 i1)
+                (inst vpermpd aa0 aa0 #4r0101)       ; aa0 = [ a0r a0i a0r a0i ]
+                (inst vpermpd aa1 aa1 #4r0101)       ; aa1 = [ a1r a1i a1r a1i ]
+                (inst vmulpd acc m0i aa0)            ; acc  = [ (m10i * a0r) (m10i * a0i) (m00i * a0r) (m00i * a0i) ]
+                (inst vfmadd231pd acc m1i aa1)       ; acc += [ (m11i * a1r) (m11i * a1i) (m01i * a1r) (m01i * a1i) ]
+                (broadcast aa0 i0)                   ; aa0 = [ a0i a0r a0i a0r ]
+                (broadcast aa1 i1)                   ; aa1 = [ a1i a1r a1i a1r ]
+                (inst vfmaddsub231pd acc m0r aa0)    ; acc = [ (m10r * a0r) (m10r * a0i) (m00r * a0r) (m00r * a0i) ]
+                                                     ;     + [ acc[3] -acc[2] acc[1] -acc[0] ]
+                                                     ; (This negates the i^2 components)
+                (inst vfmadd231pd acc m1r aa1)       ; acc += [ (m11r * a1r) (m11r * a1i) (m01r * a1r) (m01r * a1i) ]
+                (inst vextractf128 p acc #xFF)       ; p = [ acc[3] acc[2] ]
+                (inst vextractf128 q acc #x00))))    ; q = [ acc[1] acc[0] ]
+
+;; matmul4-simd-half-indexed
+;;
+;; Like matmul4-simd-half, but loads the column vector from an array
+;; (see matmul2-simd-indexed)
+;;
+;; ARGS:
+;;   m0r, m0i, m1r, m1i, m2r, m2i, m3r, m3i: Packed real/imag vectors from 2x4matrix-to-simd
+;;   vector: Simple array of complex doubles
+;;   i0, i1, i2, i3: Indexes of the components of the column vector in VECTOR
+;;
+;; RESULT:
+;;   p, q: Components of 2x1 complex double matrix result
+;;
+(define-vop (qvm-intrinsics::matmul4-simd-half-indexed)
+  (:translate qvm-intrinsics::%matmul4-simd-half-indexed)
+  (:policy :fast-safe)
+  (:args (m0r :scs (double-avx2-reg))
+         (m0i :scs (double-avx2-reg))
+         (m1r :scs (double-avx2-reg))
+         (m1i :scs (double-avx2-reg))
+         (m2r :scs (double-avx2-reg))
+         (m2i :scs (double-avx2-reg))
+         (m3r :scs (double-avx2-reg))
+         (m3i :scs (double-avx2-reg))
+         (vector :scs (descriptor-reg))
+         (i0 :scs (any-reg))
+         (i1 :scs (any-reg))
+         (i2 :scs (any-reg))
+         (i3 :scs (any-reg)))
+  (:arg-types simd-pack-256-double
+              simd-pack-256-double
+              simd-pack-256-double
+              simd-pack-256-double
+              simd-pack-256-double
+              simd-pack-256-double
+              simd-pack-256-double
+              simd-pack-256-double
+              simple-array-complex-double-float
+              tagged-num
+              tagged-num
+              tagged-num
+              tagged-num)
+  (:results (p :scs (complex-double-reg))
+            (q :scs (complex-double-reg)))
+  (:result-types complex-double-float complex-double-float)
+  (:temporary (:sc double-avx2-reg) aa0 aa1 acc)
+  (:generator 10
+              (flet ((broadcast (dest index)
+                       (inst vbroadcastf128 dest (qvm-intrinsics::complex-double-element vector index))))
+                (broadcast aa0 i0)
+                (broadcast aa1 i1)
+                (inst vpermpd aa0 aa0 #4r0101)       ; aa0 = [ a0r a0i a0r a0i ]
+                (inst vpermpd aa1 aa1 #4r0101)       ; aa1 = [ a1r a1i a1r a1i ]
+                (inst vmulpd acc m0i aa0)            ; acc  = [ (m10i * a0r) (m10i * a0i) (m00i * a0r) (m00i * a0i) ]
+                (inst vfmadd231pd acc m1i aa1)       ; acc += [ (m11i * a1r) (m11i * a1i) (m01i * a1r) (m01i * a1i) ]
+                (broadcast aa0 i2)
+                (broadcast aa1 i3)
+                (inst vpermpd aa0 aa0 #4r0101)       ; aa0 = [ a2r a2i a2r a2i ]
+                (inst vpermpd aa1 aa1 #4r0101)       ; aa1 = [ a3r a3i a3r a3i ]
+                (inst vfmadd231pd acc m2i aa0)       ; acc += [ (m12i * a2r) (m12i * a2i) (m02i * a2r) (m02i * a2i) ]
+                (inst vfmadd231pd acc m3i aa1)       ; acc += [ (m13i * a3r) (m13i * a3i) (m03i * a3r) (m03i * a3i) ]
+                (broadcast aa0 i0)                   ; aa0 = [ a0i a0r a0i a0r ]
+                (broadcast aa1 i1)                   ; aa1 = [ a1i a1r a1i a1r ]
+                (inst vfmaddsub231pd acc m0r aa0)    ; acc = [ (m10r * a0r) (m10r * a0i) (m00r * a0r) (m00r * a0i) ]
+                                                     ;     + [ acc[3] -acc[2] acc[1] -acc[0] ]
+                                                     ; (This negates the i^2 components)
+                (inst vfmadd231pd acc m1r aa1)       ; acc += [ (m11r * a1r) (m11r * a1i) (m01r * a1r) (m01r * a1i) ]
+                (broadcast aa0 i2)                   ; aa0 = [ a2i a2r a2i a2r ]
+                (broadcast aa1 i3)                   ; aa1 = [ a3i a3r a3i a3r ]
+                (inst vfmadd231pd acc m2r aa0)       ; acc += [ (m12r * a2r) (m12r * a2i) (m02r * a2r) (m02r * a2i) ]
+                (inst vfmadd231pd acc m3r aa1)       ; acc += [ (m13r * a3r) (m13r * a3i) (m03r * a3r) (m03r * a3i) ]
+                (inst vextractf128 p acc #xFF)       ; p = [ acc[3] acc[2] ]
+                (inst vextractf128 q acc #x00))))    ; q = [ acc[1] acc[0] ]
+
+;; vzeroupper
+;;
+;; Zeroes the upper halves of all of the YMM registers. SBCL's other
+;; floating-point code uses legacy SSE instructions, which are slow
+;; while those halves are in use.
+;;
+(define-vop (qvm-intrinsics::vzeroupper)
+  (:translate qvm-intrinsics::%vzeroupper)
+  (:policy :fast-safe)
+  (:generator 1
+              (inst vzeroupper)))

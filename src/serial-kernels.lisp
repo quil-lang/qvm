@@ -221,7 +221,8 @@ Note: This function is raw and unsafe. Pass bad data => get a crash."
 (defun avx2-apply-1q-operator (operator wavefunction q)
   "Apply the matrix operator OPERATOR to the amplitudes of WAVEFUNCTION specified by the qubit Q, using AVX2 and FMA instructions."
   (declare (inline qvm-intrinsics::2x2matrix-to-simd
-                   qvm-intrinsics::matmul2-simd)
+                   qvm-intrinsics::matmul2-simd-indexed
+                   qvm-intrinsics::vzeroupper)
            (type quantum-state wavefunction)
            (type quantum-operator operator)
            (type nat-tuple-element q)
@@ -239,18 +240,18 @@ Note: This function is raw and unsafe. Pass bad data => get a crash."
         (do-amplitude-groups (ai mask start end)
           (let ((bi (logior ai mask)))
             (multiple-value-bind (p0 p1)
-                (qvm-intrinsics::matmul2-simd vyr vyi xzr xzi
-                                              (aref wavefunction ai)
-                                              (aref wavefunction bi))
+                (qvm-intrinsics::matmul2-simd-indexed vyr vyi xzr xzi wavefunction ai bi)
               (setf (aref wavefunction ai) p0
-                    (aref wavefunction bi) p1)))))))
+                    (aref wavefunction bi) p1))))
+        (qvm-intrinsics::vzeroupper))))
   wavefunction)
 
 #+(and qvm-intrinsics qvm-avx2)
 (defun avx2-apply-2q-operator (operator wavefunction q0 q1)
   "Apply the matrix operator OPERATOR to the amplitudes of WAVEFUNCTION specified by the qubits Q0 and Q1, using AVX2 and FMA instructions."
   (declare (inline qvm-intrinsics::2x4matrix-to-simd
-                   qvm-intrinsics::matmul4-simd-half)
+                   qvm-intrinsics::matmul4-simd-half-indexed
+                   qvm-intrinsics::vzeroupper)
            (type quantum-state wavefunction)
            (type quantum-operator operator)
            (type nat-tuple-element q0)
@@ -283,19 +284,19 @@ Note: This function is raw and unsafe. Pass bad data => get a crash."
             (do-amplitude-groups (ai mask start end)
               (let* ((bi (logior ai q0-mask))
                      (ci (logior ai q1-mask))
-                     (di (logior bi q1-mask))
-                     (a0 (aref wavefunction ai))
-                     (a1 (aref wavefunction bi))
-                     (a2 (aref wavefunction ci))
-                     (a3 (aref wavefunction di)))
+                     (di (logior bi q1-mask)))
+                ;; Compute all of the results before storing any.
                 (multiple-value-bind (r0 r1)
-                    (qvm-intrinsics::matmul4-simd-half m0r m0i m1r m1i m2r m2i m3r m3i a0 a1 a2 a3)
-                  (setf (aref wavefunction ai) r0
-                        (aref wavefunction bi) r1))
-                (multiple-value-bind (r2 r3)
-                    (qvm-intrinsics::matmul4-simd-half m4r m4i m5r m5i m6r m6i m7r m7i a0 a1 a2 a3)
-                  (setf (aref wavefunction ci) r2
-                        (aref wavefunction di) r3)))))))))
+                    (qvm-intrinsics::matmul4-simd-half-indexed m0r m0i m1r m1i m2r m2i m3r m3i
+                                                               wavefunction ai bi ci di)
+                  (multiple-value-bind (r2 r3)
+                      (qvm-intrinsics::matmul4-simd-half-indexed m4r m4i m5r m5i m6r m6i m7r m7i
+                                                                 wavefunction ai bi ci di)
+                    (setf (aref wavefunction ai) r0
+                          (aref wavefunction bi) r1
+                          (aref wavefunction ci) r2
+                          (aref wavefunction di) r3)))))
+            (qvm-intrinsics::vzeroupper))))))
   wavefunction)
 
 
