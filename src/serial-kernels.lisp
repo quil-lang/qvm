@@ -165,14 +165,43 @@ Note: This function is raw and unsafe. Pass bad data => get a crash."
        wf)))
 
 
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;; One Qubit ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;; AVX2 Kernels ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-#-(and qvm-intrinsics qvm-avx2)
-(define-matrix-kernel apply-1q-operator 1)
+;;; QVMs built with the QVM-INTRINSICS feature on SBCL for x86-64 also
+;;; have kernels for one and two qubits that use AVX2 and FMA
+;;; instructions. Whether the processor supports those is determined
+;;; when QVM is loaded, and again when a saved core starts, so that a
+;;; QVM built on one machine runs correctly on another.
 
 #+(and qvm-intrinsics qvm-avx2)
-(defun apply-1q-operator (operator wavefunction q)
-  "Apply the matrix operator OPERATOR to the amplitudes of WAVEFUNCTION specified by the qubit Q."
+(progn
+  (defun avx2-supported-p ()
+    "Can this processor execute the AVX2 and FMA instructions that the AVX2 kernels use?"
+    ;; The SBCL runtime determines at startup whether both the
+    ;; processor and the operating system support AVX2.
+    (let ((avx2 (sb-sys:find-foreign-symbol-address "avx2_supported"))
+          (cpuid (find-symbol "%CPU-IDENTIFICATION" "SB-VM")))
+      (and avx2
+           (/= 0 (sb-sys:signed-sap-ref-32 (sb-sys:int-sap avx2) 0))
+           ;; FMA is bit 12 of ECX for CPUID leaf 1. Processors with
+           ;; AVX2 have it, so assume so if we can't check.
+           (or (null cpuid)
+               (not (fboundp cpuid))
+               (logbitp 12 (nth-value 2 (funcall cpuid 1 0))))
+           t)))
+
+  (defvar *avx2-kernels* (avx2-supported-p)
+    "Should the AVX2 kernels be used for dense operators on one or two qubits? By default, they are if the processor supports them.")
+
+  (defun reset-avx2-kernels ()
+    "Use the AVX2 kernels if and only if this processor supports them."
+    (setf *avx2-kernels* (avx2-supported-p)))
+
+  (pushnew 'reset-avx2-kernels sb-ext:*init-hooks*))
+
+#+(and qvm-intrinsics qvm-avx2)
+(defun avx2-apply-1q-operator (operator wavefunction q)
+  "Apply the matrix operator OPERATOR to the amplitudes of WAVEFUNCTION specified by the qubit Q, using AVX2 and FMA instructions."
   (declare (inline qvm-intrinsics::2x2matrix-to-simd
                    qvm-intrinsics::matmul2-simd)
            (type quantum-state wavefunction)
@@ -199,15 +228,9 @@ Note: This function is raw and unsafe. Pass bad data => get a crash."
                     (aref wavefunction bi) p1)))))))
   wavefunction)
 
-
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;; Two Qubits ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-
-#-(and qvm-intrinsics qvm-avx2)
-(define-matrix-kernel apply-2q-operator 2)
-
 #+(and qvm-intrinsics qvm-avx2)
-(defun apply-2q-operator (operator wavefunction q0 q1)
-  "Apply the matrix operator OPERATOR to the amplitudes of WAVEFUNCTION specified by the qubits Q0 and Q1."
+(defun avx2-apply-2q-operator (operator wavefunction q0 q1)
+  "Apply the matrix operator OPERATOR to the amplitudes of WAVEFUNCTION specified by the qubits Q0 and Q1, using AVX2 and FMA instructions."
   (declare (inline qvm-intrinsics::2x4matrix-to-simd
                    qvm-intrinsics::matmul4-simd-half)
            (type quantum-state wavefunction)
@@ -256,6 +279,38 @@ Note: This function is raw and unsafe. Pass bad data => get a crash."
                   (setf (aref wavefunction ci) r2
                         (aref wavefunction di) r3)))))))))
   wavefunction)
+
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;; One Qubit ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+#-(and qvm-intrinsics qvm-avx2)
+(define-matrix-kernel apply-1q-operator 1)
+
+#+(and qvm-intrinsics qvm-avx2)
+(progn
+  (define-matrix-kernel portable-apply-1q-operator 1)
+
+  (defun apply-1q-operator (op wf q0)
+    "Apply a 1-qubit operator OP to the wavefunction WF on qubit Q0, as described in DEFINE-MATRIX-KERNEL, with the AVX2 kernel if possible."
+    (if *avx2-kernels*
+        (avx2-apply-1q-operator op wf q0)
+        (portable-apply-1q-operator op wf q0))))
+
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;; Two Qubits ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+#-(and qvm-intrinsics qvm-avx2)
+(define-matrix-kernel apply-2q-operator 2)
+
+#+(and qvm-intrinsics qvm-avx2)
+(progn
+  (define-matrix-kernel portable-apply-2q-operator 2)
+
+  (defun apply-2q-operator (op wf q0 q1)
+    "Apply a 2-qubit operator OP to the wavefunction WF on qubits Q0, Q1, as described in DEFINE-MATRIX-KERNEL, with the AVX2 kernel if possible."
+    (if *avx2-kernels*
+        (avx2-apply-2q-operator op wf q0 q1)
+        (portable-apply-2q-operator op wf q0 q1))))
 
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;; More Qubits ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

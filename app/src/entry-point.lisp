@@ -222,12 +222,16 @@ Copyright (c) 2016-2019 Rigetti Computing.~2%")
       (format t "(Dense gates on up to ~D qubit~:P use specialized kernels.)~%"
               (reduce #'max qvm::*available-kernels* :key #'car)))
   (let ((qvm-features
-          (list
-           ;; List of features
-           #+qvm-intrinsics
-           "qvm-intrinsics"
-           #+qvm-avx2
-           "avx2")))
+          (remove
+           nil
+           (list
+            ;; List of features
+            #+qvm-intrinsics
+            "qvm-intrinsics"
+            ;; The AVX2 kernels are used if the processor supports
+            ;; them.
+            #+(and qvm-intrinsics qvm-avx2)
+            (and qvm::*avx2-kernels* "avx2")))))
     (format t "(Features enabled: ~{~a~^, ~})~2%"
             (or qvm-features (list "none"))))
   nil)

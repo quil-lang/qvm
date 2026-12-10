@@ -2,17 +2,18 @@
 ;;;;
 ;;;; Author: Robert Smith
 
-;;; The AVX2 kernels also use FMA3 instructions, so require both. The
-;;; runtime variable avx2_supported is a C int, so test its value
-;;; rather than whether it could be read.
+;;; QVM-AVX2 means that SBCL can compile the AVX2 kernels, which also
+;;; use FMA3 instructions. Whether they are used is decided when the
+;;; QVM runs, according to the processor it runs on (see
+;;; src/serial-kernels.lisp), so that a QVM built on one machine can
+;;; run on another.
 #+(and sbcl x86-64)
-#.(let ((avx2 (ignore-errors (sb-alien:extern-alien "avx2_supported" sb-alien:int)))
-        (cpuid (find-symbol "%CPU-IDENTIFICATION" "SB-VM")))
-    (when (and (integerp avx2)
-               (/= 0 avx2)
-               (or (null cpuid)
-                   (not (fboundp cpuid))
-                   (logbitp 12 (nth-value 2 (funcall cpuid 1 0)))))
+#.(let ((sc (find-symbol "DOUBLE-AVX2-REG" "SB-VM"))
+        (sc-or-lose (find-symbol "SC-OR-LOSE" "SB-C")))
+    (when (and sc
+               sc-or-lose
+               (fboundp sc-or-lose)
+               (ignore-errors (funcall sc-or-lose sc)))
       (cl:pushnew :qvm-avx2 cl:*features*))
     (values))
 
