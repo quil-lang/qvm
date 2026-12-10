@@ -60,7 +60,8 @@
             (null (slot-value qvm 'state)))
     (%set-state (make-instance 'density-matrix-state :num-qubits (number-of-qubits qvm))
                 qvm)
-    (set-to-zero-state (state qvm))))
+    (set-to-zero-state (state qvm)))
+  (check-state-qubits qvm))
 
 
 (defun make-density-qvm (num-qubits &rest kws &key (allocation nil) &allow-other-keys)
@@ -123,14 +124,14 @@ POVM must be a 4-element list of double-floats."))
   nil)
 
 (defmethod transition ((qvm density-qvm) (instr quil:gate-application))
-  (assert (typep (quil:application-operator instr) 'quil:named-operator) ; TODO XXX support gate modifiers
-          (instr)
-          "The density QVM doesn't support gate modifiers.")
-  (let*  ((gate-name (quil:application-operator-root-name instr))
-          (params (mapcar (lambda (p) (force-parameter p qvm))
+  (let*  ((params (mapcar (lambda (p) (force-parameter p qvm))
                           (quil:application-parameters instr)))
           (qubits (mapcar #'quil:qubit-index (quil:application-arguments instr)))
-          (sops (gethash (list gate-name qubits) (noisy-gate-definitions qvm)))
+          ;; Noisy gate definitions are defined for named gates, so
+          ;; they don't apply to gates with modifiers like DAGGER.
+          (sops (and (quil:plain-operator-p (quil:application-operator instr))
+                     (gethash (list (quil:application-operator-root-name instr) qubits)
+                              (noisy-gate-definitions qvm))))
           (gate (or sops (pull-teeth-to-get-a-gate instr))))
     (apply #'apply-gate-to-state gate (state qvm) qubits params)
     (incf (pc qvm))
@@ -160,6 +161,9 @@ POVM must be a 4-element list of double-floats."))
 
 (defmethod apply-classical-readout-noise ((qvm density-qvm) (instr quil:measure))
   (%corrupt-qvm-memory-with-povm qvm instr (readout-povms qvm)))
+
+(defmethod qubit-readout-povm ((qvm density-qvm) qubit)
+  (gethash qubit (readout-povms qvm)))
 
 (defmethod apply-classical-readout-noise ((qvm density-qvm) (instr quil:measure-discard))
   ;; Don't apply readout noise for a MEASURE-DISCARD.

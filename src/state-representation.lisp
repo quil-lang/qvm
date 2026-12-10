@@ -193,16 +193,24 @@
   (cond 
     ((and (slot-boundp state 'elements-vector)
           (not (null (slot-value state 'elements-vector))))
-     (assert (<= num-qubits (wavefunction-qubits (elements-vector state)))
-             ()
-             state
-             (wavefunction-qubits (elements-vector state))
-             num-qubits))
+     ;; A density matrix of n qubits has 2^(2n) elements.
+     (let* ((length (length (elements-vector state)))
+            (vector-qubits (1- (integer-length length))))
+       (assert (and (= length (expt 2 vector-qubits))
+                    (evenp vector-qubits))
+               ()
+               "A vectorized density matrix must have 4^n elements, but ~D were provided."
+               length)
+       (assert (or (null num-qubits) (<= num-qubits (/ vector-qubits 2)))
+               ()
+               "The provided density matrix represents ~D qubit~:P, but ~D qubit~:P were requested."
+               (/ vector-qubits 2)
+               num-qubits)))
     (t
      (setf
       ;; Initialize the ELEMENTS-VECTOR to an empty array of the
       ;; correct size.
-      (elements-vector state) (make-lisp-cflonum-vector (expt 2 num-qubits)))))
+      (elements-vector state) (make-lisp-cflonum-vector (expt 2 (* 2 num-qubits))))))
   (let ((dim (expt 2 (num-qubits state))))
     (setf (slot-value state 'matrix-view)
           (make-array (list dim dim)

@@ -88,7 +88,8 @@ This method of simulation precludes the usage of measurement."))
   (when (or (not (slot-boundp qvm 'state))
             (null (slot-value qvm 'state)))
     (%set-state (make-unitary-state (number-of-qubits qvm)) qvm)
-    (set-to-zero-state (state qvm))))
+    (set-to-zero-state (state qvm)))
+  (check-state-qubits qvm))
 
 
 (defun make-unitary-qvm (num-qubits &rest kws &key (allocation nil) &allow-other-keys)
@@ -121,8 +122,14 @@ NOTE: This is a magicl wrapper to the underlying QVM storage. Mutate with cautio
 (defmethod measure-all ((qvm unitary-qvm))
   (error "MEASURE unsupported in unitary calculation."))
 
-(defmethod apply-gate-to-state ((gate superoperator) (qvm unitary-qvm) qubits &rest parameters)
-  (declare (ignore gate qvm qubits parameters))
+(defmethod transition ((qvm unitary-qvm) (instr quil:reset))
+  (error "RESET unsupported in unitary calculation."))
+
+(defmethod transition ((qvm unitary-qvm) (instr quil:reset-qubit))
+  (error "RESET unsupported in unitary calculation."))
+
+(defmethod apply-gate-to-state ((gate superoperator) (state unitary-state) qubits &rest parameters)
+  (declare (ignore gate state qubits parameters))
   (error "UNITARY-QVM does not support superoperators."))
 
 

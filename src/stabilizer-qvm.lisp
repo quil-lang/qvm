@@ -8,10 +8,13 @@
 ;;; Clifford gates (and only Clifford gates!) efficiently.
 
 (global-vars:define-global-var **cliffords**
-    (make-hash-table :test 'equal
-                     #+sbcl :synchronized
-                     #+sbcl t)
-  "Map string gate name to a CLIFFORD object.")
+    (tg:make-weak-hash-table :test 'eq
+                             :weakness ':key
+                             #+sbcl :synchronized
+                             #+sbcl t)
+  "Map a gate (as produced by PULL-TEETH-TO-GET-A-GATE) to the CLIFFORD it represents. For gates with parameters, the value is instead a table mapping parameter lists to CLIFFORDs.
+
+Gates are distinct objects for distinct gate definitions, so a gate defined differently by different programs doesn't conflate them.")
 
 (global-vars:define-global-var **clifford-operations**
     (clifford:make-clifford-hash-table)
@@ -34,23 +37,33 @@
 (defmethod number-of-qubits ((qvm stabilizer-qvm))
   (clifford::tableau-qubits (stabilizer-qvm-tableau qvm)))
 
-(defun gate-application-to-clifford (gate-app)
+(defun gate-to-clifford (gate parameters)
+  "Convert the gate GATE with the numerical PARAMETERS into a CLIFFORD, signaling an error if it isn't one."
+  (flet ((convert ()
+           (clifford:matrix-to-clifford (apply #'quil:gate-matrix gate parameters))))
+    (cond
+      ((null parameters)
+       (or (gethash gate **cliffords**)
+           (setf (gethash gate **cliffords**) (convert))))
+      (t
+       (let ((table (or (gethash gate **cliffords**)
+                        (setf (gethash gate **cliffords**)
+                              (make-hash-table :test 'equal
+                                               #+sbcl :synchronized
+                                               #+sbcl t)))))
+         (or (gethash parameters table)
+             (setf (gethash parameters table) (convert))))))))
+
+(defun gate-application-to-clifford (gate-app qvm)
+  "Convert the gate application GATE-APP into a CLIFFORD, evaluating its parameters with respect to the QVM."
   (check-type gate-app quil:gate-application)
-  (cond
-    ((quil:plain-operator-p (quil:application-operator gate-app))
-     (let ((name (quil:operator-description-root-name (quil:application-operator gate-app))))
-       (multiple-value-bind (clifford exists?)
-           (gethash name **cliffords**)
-         (unless exists?
-           (setf (gethash name **cliffords**)
-                 (clifford:matrix-to-clifford
-                  (quil:gate-matrix
-                   (pull-teeth-to-get-a-gate gate-app))))
-           (setf clifford (gethash name **cliffords**)))
-         clifford)))
-    (t (clifford:matrix-to-clifford
-        (quil:gate-matrix
-         (pull-teeth-to-get-a-gate gate-app))))))
+  (gate-to-clifford (pull-teeth-to-get-a-gate gate-app)
+                    (mapcar (lambda (p) (force-parameter p qvm))
+                            (quil:application-parameters gate-app))))
+
+(defun standard-gate-clifford (name)
+  "The CLIFFORD of the standard gate named NAME, which has no parameters."
+  (gate-to-clifford (quil:gate-definition-to-gate (quil:lookup-standard-gate name)) nil))
 
 (defun compile-clifford (c &key (cache t))
   (check-type c clifford:clifford)
@@ -83,9 +96,11 @@
     (multiple-value-bind (measured-qvm measured-bit)
         (measure qvm q)
       ;; Conditionally do an X.
-      (cond
-        ((= 1 measured-bit) (transition qvm (quil:build-gate "X" () q)))
-        (t (incf (pc measured-qvm))))
+      (when (= 1 measured-bit)
+        (apply (compile-clifford (standard-gate-clifford "X"))
+               (stabilizer-qvm-tableau measured-qvm)
+               (list q)))
+      (incf (pc measured-qvm))
       measured-qvm)))
 
 (defmethod transition ((qvm stabilizer-qvm) (instr quil:measure))
@@ -100,7 +115,7 @@
            (quil:qubit-index (quil:measurement-qubit instr))))
 
 (defmethod transition ((qvm stabilizer-qvm) (instr quil:gate-application))
-  (let* ((clifford (gate-application-to-clifford instr))
+  (let* ((clifford (gate-application-to-clifford instr qvm))
          (qubits (mapcar #'quil:qubit-index (quil:application-arguments instr))))
     ;; Do some error checking.
     (let ((given-qubits (length qubits))

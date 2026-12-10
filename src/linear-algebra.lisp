@@ -260,4 +260,13 @@ The function will just return NIL, and modify the contents of RESULT."
                    :dimension (quil:gate-dimension gate)
                    :matrix-function #'(lambda (&rest parameters)
                                         (magicl:map #'conjugate
+                                                    (apply #'quil:gate-matrix gate parameters)))))
+  ;; Other gates, such as those with modifiers, are conjugated by way
+  ;; of their matrices, whether or not they take parameters.
+  (:method ((gate quil:gate))
+    (make-instance 'quil:parameterized-gate
+                   :name (concatenate 'string (or (quil:gate-name gate) "") "*")
+                   :dimension (quil:gate-dimension gate)
+                   :matrix-function #'(lambda (&rest parameters)
+                                        (magicl:map #'conjugate
                                                     (apply #'quil:gate-matrix gate parameters))))))

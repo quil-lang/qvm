@@ -81,12 +81,20 @@
            (loop :for ai :of-type qvm::cflonum :across a
                  :for bi :of-type qvm::cflonum :across b
                  :sum (* (conjugate ai) bi))))
-    (unless first-time
-      (qvm:copy-wavefunction prepared-state (qvm::amplitudes qvm)))
-    (qvm:load-program qvm op)
-    (qvm:run qvm)
-    (inner-product prepared-state
-                   (qvm::amplitudes qvm))))
+    (let* ((amplitudes (qvm::amplitudes qvm))
+           (num-qubits (qvm:number-of-qubits qvm))
+           ;; The observable OP must be applied exactly, so don't
+           ;; apply it with QVM, which may be noisy.
+           (ideal-qvm (make-instance 'qvm:pure-state-qvm
+                                     :number-of-qubits num-qubits
+                                     :state (make-instance 'qvm:pure-state
+                                                           :num-qubits num-qubits
+                                                           :amplitudes amplitudes))))
+      (unless first-time
+        (qvm:copy-wavefunction prepared-state amplitudes))
+      (qvm:load-program ideal-qvm op)
+      (qvm:run ideal-qvm)
+      (inner-product prepared-state amplitudes))))
 
 (defun mixed-state-expectation (qvm prepared-state op &optional first-time)
   "Computes tr(Q ρ) where Q is the Hermitian matrix corresponding to
@@ -94,14 +102,12 @@ the quil program OP, and ρ is the density matrix represented as the
 amplitudes in PREPARED-STATE."
   (declare (ignore first-time))
   (destructuring-bind (rows cols) (array-dimensions (qvm::matrix-view (qvm::state qvm)))
-    ;; MAGICL:MAKE-MATRIX constructs a column-major matrix, whereas
-    ;; PREPARED-STATE is the row-major vectorization of ρ. We prefer
-    ;; to apply the transpose to OP-MATRIX below, since it is
-    ;; generally smaller. Thus we compute tr(Q^T ρ^T) = tr((ρ Q)^T) = tr(ρ Q) = tr(Q ρ).
-    (let ((op-matrix (magicl:transpose
-                      (quil:parsed-program-to-logical-matrix op)))
+    ;; PREPARED-STATE is the row-major vectorization of ρ, which
+    ;; MAGICL:FROM-ARRAY reads as ρ itself.
+    (let ((op-matrix (quil:parsed-program-to-logical-matrix op))
           (density-matrix (magicl:from-array prepared-state
                                              (list rows cols)
-                                             :type '(complex double-float))))
+                                             :type '(complex double-float)
+                                             :input-layout :row-major)))
       (reduce #'+ (magicl:diag
                    (quil::matrix-rescale-and-multiply op-matrix density-matrix))))))

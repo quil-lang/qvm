@@ -11,29 +11,26 @@
         :always (<= 0 q maxq)))
 
 (defun parallel-measure (qvm &optional qubits)
-  (cond
-    ;; Fast path: measure all of the qubits. Note that we check for
-    ;; "all" by checking that we have n distinct qubits.
-    ((= (qvm:number-of-qubits qvm)
-        (count-if-not (lambda (q) (eql q ':unused-qubit))
-                      (remove-duplicates qubits)))
-     (let ((bits (nth-value 1 (qvm:measure-all qvm))))
-       (loop :for q :in qubits
-             :if (eql q ':unused-qubit)
-               :collect 0
-             :else
-               :collect (nth q bits))))
-    ;; Slow path. Measure only some of the qubits.
-    ;;
-    ;; XXX: Debate whether we actually shouldn't just MEASURE-ALL
-    ;; and take only some of the qubits. This would have
-    ;; repercussions on a persistent QVM.
-    (t
-     (loop :for q :in qubits
-           :if (eql q ':unused-qubit)
-             :collect 0
-           :else
-             :collect (nth-value 1 (qvm:measure qvm q))))))
+  "Measure the QUBITS of the QVM, returning the recorded bits in the same order. Each distinct qubit is read out once, subject to any readout noise of the QVM, so the bit recorded for a qubit doesn't depend on which other qubits are measured. Unused qubits are recorded as 0."
+  (let* ((measured (remove-duplicates (remove ':unused-qubit qubits)))
+         (bits
+           (cond
+             ;; Fast path: measure all of the qubits. MEASURE-ALL
+             ;; applies the readout noise.
+             ((= (qvm:number-of-qubits qvm) (length measured))
+              (nth-value 1 (qvm:measure-all qvm)))
+             ;; Slow path. Measure only some of the qubits.
+             ;;
+             ;; XXX: Debate whether we actually shouldn't just MEASURE-ALL
+             ;; and take only some of the qubits. This would have
+             ;; repercussions on a persistent QVM.
+             (t
+              (let ((bits (make-list (qvm:number-of-qubits qvm) :initial-element 0)))
+                (dolist (q measured bits)
+                  (setf (nth q bits)
+                        (qvm::perturb-measured-bit qvm q (nth-value 1 (qvm:measure qvm q))))))))))
+    (loop :for q :in qubits
+          :collect (if (eql q ':unused-qubit) 0 (nth q bits)))))
 
 (defgeneric perform-multishot-measure (simulation-method quil num-qubits qubits num-trials relabeling)
   (:method (simulation-method quil num-qubits qubits num-trials relabeling)

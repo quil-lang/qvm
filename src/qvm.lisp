@@ -54,6 +54,16 @@
   (assert (typep (number-of-qubits qvm) 'alexandria:non-negative-fixnum))
   (check-superoperators (alexandria:hash-table-values (superoperator-definitions qvm))))
 
+(defun check-state-qubits (qvm)
+  "Signal an error if the state of the QVM can't represent all of the QVM's qubits."
+  (let ((state-qubits (num-qubits (state qvm))))
+    (assert (<= (number-of-qubits qvm) state-qubits)
+            ()
+            "The state of the ~A represents ~D qubit~:P, but the QVM is specified to need ~D qubit~:P."
+            (class-name (class-of qvm))
+            state-qubits
+            (number-of-qubits qvm))))
+
 ;; Note: AMPLITUDES refers to the STATE-ELEMENTS of the STATE of the
 ;; QVM for both PURE-STATEs and DENSITY-MATRIX-STATEs. The name
 ;; AMPLITUDES is not technically correct for DMSs, but this name was
@@ -91,11 +101,6 @@
   ;; defined by KRAUS-OPS. When the QVM reads an instruction with
   ;; GATE-NAME on QUBITS, the superoperator made from the KRAUS-OPS
   ;; will be applied to the state of the QVM.
-  ;;
-  ;; Note: if we are applying superoperators, we do not want to
-  ;; compile the QVM program before running it.
-  (when qvm:*compile-before-running*
-    (warn "SUPEROPERATOR operations will not work with compiled programs!"))
   (check-allocate-computation-space (state qvm))
   (check-kraus-ops kraus-ops)
   (setf (gethash (list gate-name qubits) (superoperator-definitions qvm))
@@ -164,7 +169,10 @@
                                 classical-memory-model)))
 
 (defmethod compile-loaded-program ((qvm pure-state-qvm))
-  (unless (program-compiled-p qvm)
+  ;; Compiled gates don't consult SUPEROPERATOR-DEFINITIONS, so
+  ;; programs that may be subject to superoperators are interpreted.
+  (unless (or (program-compiled-p qvm)
+              (plusp (hash-table-count (superoperator-definitions qvm))))
     (when *fuse-gates-during-compilation*
       (setf (program qvm) (quil::fuse-gates-in-executable-code (program qvm))))
     (when *compile-measure-chains*

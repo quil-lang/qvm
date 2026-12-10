@@ -39,7 +39,8 @@
             (null (slot-value qvm 'state)))
     (%set-state (make-instance 'density-matrix-state :num-qubits (number-of-qubits qvm))
                 qvm)
-      (set-to-zero-state (state qvm))))
+      (set-to-zero-state (state qvm)))
+  (check-state-qubits qvm))
 
 (defun make-mixed-state-qvm (num-qubits &key (allocation nil) &allow-other-keys)
   "Build a MIXED-STATE-QVM with a DENSITY-MATRIX-STATE representing NUM-QUBITS qubits."

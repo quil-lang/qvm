@@ -89,19 +89,19 @@ a noisy identity gate I' as defined in MAKE-PAULI-NOISE-MAP.
   nil)
 
 (defmethod transition ((qvm noisy-qvm) (instr quil:gate-application))
-  (assert (typep (quil:application-operator instr) 'quil:named-operator)
-          (instr)
-          "The noisy QVM doesn't support gate modifiers.")
-  (let* ((gate-name (quil:operator-description-root-name (quil:application-operator instr)))
-         (gate (pull-teeth-to-get-a-gate instr))
-         (qubits (mapcar #'quil:qubit-index (quil:application-arguments instr)))
-         (kraus-ops (gethash (list gate-name qubits) (noisy-gate-definitions qvm))))
+  ;; Noisy gate definitions are defined for named gates, so they don't
+  ;; apply to gates with modifiers like DAGGER.
+  (let* ((qubits (mapcar #'quil:qubit-index (quil:application-arguments instr)))
+         (kraus-ops (and (quil:plain-operator-p (quil:application-operator instr))
+                         (gethash (list (quil:application-operator-root-name instr) qubits)
+                                  (noisy-gate-definitions qvm)))))
     (cond
       (kraus-ops
        ;; Found noisy realization of current gate, need to randomly
        ;; select one of several Kraus operators to apply for the
        ;; transition
-       (check-type gate quil:static-gate)
+       (let ((gate (pull-teeth-to-get-a-gate instr)))
+         (check-type gate quil:static-gate))
        (apply-gate-to-state (convert-to-kraus-list kraus-ops) (state qvm) qubits)
        (incf (pc qvm))
        qvm)
@@ -127,6 +127,9 @@ a noisy identity gate I' as defined in MAKE-PAULI-NOISE-MAP.
 (defmethod apply-classical-readout-noise ((qvm noisy-qvm) (instr quil:measure))
   ;; We do have a readout bit, and we want to corrupt it.
   (%corrupt-qvm-memory-with-povm qvm instr (readout-povms qvm)))
+
+(defmethod qubit-readout-povm ((qvm noisy-qvm) qubit)
+  (gethash qubit (readout-povms qvm)))
 
 (defmethod apply-classical-readout-noise ((qvm noisy-qvm) (instr compiled-measurement))
   ;; For compiled measurements, refer to the source of that

@@ -39,3 +39,23 @@
       (load-program q (with-output-to-quil
                         "X 0"
                         "X 1")))))
+
+(deftest test-superoperators-with-compilation ()
+  "Superoperators apply to compiled programs, and they don't apply to gates with modifiers."
+  (let ((identity (list (magicl:eye 2 :type '(complex double-float)))))
+    (flet ((excited-probability (program &key (compile-first nil))
+             (let ((qvm (qvm:make-qvm 1)))
+               (unless compile-first
+                 (qvm::set-superoperator qvm "X" '(0) identity))
+               (load-program qvm (quil:parse-quil program))
+               (when compile-first
+                 (qvm::compile-loaded-program qvm)
+                 (qvm::set-superoperator qvm "X" '(0) identity))
+               (let ((qvm:*compile-before-running* t))
+                 (run qvm))
+               (qvm:probability (aref (qvm::amplitudes qvm) 1)))))
+      (is (double-float= 0 (excited-probability "X 0") 1d-12))
+      (is (double-float= 1 (excited-probability "DAGGER X 0") 1d-12))
+      ;; A program compiled before superoperators were defined would
+      ;; ignore them, so it isn't run.
+      (signals error (excited-probability "X 0" :compile-first t)))))

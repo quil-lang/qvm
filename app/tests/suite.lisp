@@ -164,6 +164,17 @@ Y 1"))))
                       (qvm-app::perform-expectation simulation-method state-prep ops 5))))
         (is (quil::double= 0.0 (first answer)))))))
 
+(deftest test-expectation-of-y ()
+  "Both simulation methods compute the expectation value of Y, whose matrix isn't symmetric, in a Y eigenstate."
+  (dolist (simulation-method '(qvm-app::pure-state qvm-app::full-density-matrix))
+    (let ((answer (mute (qvm-app::perform-expectation
+                         simulation-method
+                         ;; Qubit 1 is in the +1 eigenstate of Y.
+                         (quil:safely-parse-quil "H 1; S 1; X 0")
+                         (mapcar #'quil:safely-parse-quil '("Y 1" "Z 0; Y 1" "Y 0"))
+                         2))))
+      (is (every #'quil::double= answer '(1.0d0 -1.0d0 0.0d0))))))
+
 (define-condition server-started-condition ()
   ()
   (:documentation "A throw-away condition for testing server startup behaviour."))
@@ -202,3 +213,48 @@ Y 1"))))
         (skip))))
 
 
+
+(deftest test-pauli-noise-simulation-methods ()
+  "Both simulation methods apply gate and measurement Pauli noise."
+  (dolist (simulation-method '(qvm-app::pure-state qvm-app::full-density-matrix))
+    (let ((probabilities (nth-value 1 (mute (qvm-app::perform-probabilities
+                                             simulation-method
+                                             (quil:safely-parse-quil "I 0")
+                                             1
+                                             :gate-noise '(1.0d0 0.0d0 0.0d0))))))
+      (is (every #'quil::double= probabilities '(0.0d0 1.0d0))))
+    (let ((answer (mute (qvm-app::perform-multishot
+                         simulation-method
+                         (quil:safely-parse-quil "DECLARE ro BIT; MEASURE 0 ro")
+                         1
+                         (alexandria:plist-hash-table (list "ro" t) :test 'equal)
+                         3
+                         :measurement-noise '(1.0d0 0.0d0 0.0d0)))))
+      (is (equalp (gethash "ro" answer) '((1) (1) (1)))))))
+
+(deftest test-multishot-measure-readout-noise-independent-of-qubits ()
+  "The readout noise of a qubit doesn't depend on which other qubits are measured."
+  (dolist (simulation-method '(qvm-app::pure-state qvm-app::full-density-matrix))
+    (flet ((measure-qubits (qubits)
+             (mute
+               (qvm-app::perform-multishot-measure
+                simulation-method
+                (quil:safely-parse-quil "PRAGMA READOUT-POVM 0 \"(0.0 0.0 1.0 1.0)\"
+I 0
+I 1")
+                2 qubits 2 nil))))
+      (is (equalp '((1 0) (1 0)) (measure-qubits '(0 1))))
+      (is (equalp '((1) (1)) (measure-qubits '(0))))
+      (is (equalp '((1 1 0) (1 1 0)) (measure-qubits '(0 0 1)))))))
+
+(deftest test-expectation-with-gate-noise ()
+  "Noise affects the prepared state, but not the observables."
+  (dolist (simulation-method '(qvm-app::pure-state qvm-app::full-density-matrix))
+    (let ((answer (mute (qvm-app::perform-expectation
+                         simulation-method
+                         (quil:safely-parse-quil "I 0")
+                         (list (quil:safely-parse-quil "Z 0"))
+                         1
+                         :gate-noise '(1.0d0 0.0d0 0.0d0)))))
+      ;; The noise turns the prepared state into |1>.
+      (is (quil::double= -1.0d0 (first answer))))))

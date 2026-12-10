@@ -66,3 +66,19 @@
       ;; A lot of parallelization
       (let ((qvm:*qubits-required-for-parallelization* 0))
         (test-each-combo (wf1 wf2 wf4 wf8) (d1 d2 d4 d8))))))
+
+(deftest test-apply-matrix-operator-checks-arguments ()
+  "An operator must act on as many distinct qubits of the wavefunction as it was made for."
+  (flet ((operator (name)
+           (qvm::magicl-matrix-to-quantum-operator
+            (quil:gate-matrix (quil:gate-definition-to-gate (quil:lookup-standard-gate name))))))
+    (let ((wf (qvm::make-lisp-cflonum-vector 4)))
+      (setf (aref wf 0) (qvm::cflonum 1))
+      (signals error (qvm:apply-matrix-operator (operator "X") wf (qvm::nat-tuple 0 1)))
+      (signals error (qvm:apply-matrix-operator (operator "CNOT") wf (qvm::nat-tuple 0)))
+      (signals error (qvm:apply-matrix-operator (operator "CNOT") wf (qvm::nat-tuple 1 1)))
+      (signals error (qvm:apply-matrix-operator (operator "X") wf (qvm::nat-tuple 2)))
+      ;; A single amplitude represents no qubits.
+      (signals error (qvm:apply-matrix-operator (operator "X") (make-vector 1 1) (qvm::nat-tuple 0)))
+      (qvm:apply-matrix-operator (operator "X") wf (qvm::nat-tuple 1))
+      (is (double-float= 1 (qvm:probability (aref wf 2)) 1d-14)))))
