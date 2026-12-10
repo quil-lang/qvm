@@ -417,28 +417,51 @@ An integer or vector seed results in a reproducible random state, and distinct i
 ;;; Macros for parallel processing
 
 (defun call-on-ranges-in-parallel (function ranges)
-  "Call the function FUNCTION on the START and END of each cons (START . END) in the list RANGES using the workers of LPARALLEL:*KERNEL*. Return a vector of the results, in the order of RANGES.
+  "Call the function FUNCTION on the START and END of each cons (START . END) in the list RANGES: on the first one in the calling thread, and on the others using the workers of LPARALLEL:*KERNEL*. Return a vector of the results, in the order of RANGES. If a call signals an error, signal it in the calling thread.
 
 Every call has finished when this function returns, even by a nonlocal exit, because the calls may use data that the caller is about to abandon."
-  (let ((channel (lparallel:make-channel))
-        (results (make-array (length ranges)))
-        (outstanding 0))
-    (declare (type alexandria:non-negative-fixnum outstanding))
-    (flet ((call (k start end)
-             (setf (svref results k) (funcall function start end))
-             nil))
-      (unwind-protect
-           (progn
-             (loop :for (start . end) :in ranges
-                   :for k :from 0
-                   :do (lparallel:submit-task channel #'call k start end)
-                       (incf outstanding))
-             (loop :until (zerop outstanding)
-                   :do (decf outstanding)
-                       (lparallel:receive-result channel)))
-        (loop :until (zerop outstanding)
-              :do (decf outstanding)
-                  (ignore-errors (lparallel:receive-result channel)))))
+  (let* ((channel (lparallel:make-channel))
+         (results (make-array (length ranges)))
+         (workers-calls (max 0 (1- (length ranges))))
+         ;; The number of calls by workers that haven't finished, plus
+         ;; one until the caller is done. Whoever brings it to zero
+         ;; wakes the caller, if necessary. Waking the caller once,
+         ;; rather than for each call, makes this much faster.
+         (pending (list (1+ workers-calls)))
+         #-sbcl
+         (lock (bt:make-lock "QVM parallel calls"))
+         (finished (bt:make-semaphore))
+         (failure nil)
+         (submitted 0))
+    (declare (type alexandria:non-negative-fixnum workers-calls submitted))
+    (flet ((finish (n)
+             ;; Mark N of the pending calls as finished, and return
+             ;; true if they were the last ones.
+             (= n #+sbcl (sb-ext:atomic-decf (car pending) n)
+                  #-sbcl (bt:with-lock-held (lock)
+                           (prog1 (car pending) (decf (car pending) n))))))
+      (flet ((call (k start end)
+               (unwind-protect
+                    (handler-case (setf (svref results k) (funcall function start end))
+                      (error (condition)
+                        (setf failure condition)))
+                 (when (finish 1)
+                   (bt:signal-semaphore finished)))
+               nil))
+        (unwind-protect
+             (progn
+               (loop :for (start . end) :in (rest ranges)
+                     :for k :from 1
+                     :do (lparallel:submit-task channel #'call k start end)
+                         (incf submitted))
+               (unless (endp ranges)
+                 (destructuring-bind (start . end) (first ranges)
+                   (setf (svref results 0) (funcall function start end)))))
+          ;; Also account for the calls that couldn't be submitted.
+          (unless (finish (1+ (- workers-calls submitted)))
+            (bt:wait-on-semaphore finished)))))
+    (when failure
+      (error failure))
     results))
 
 (defmacro with-parallel-subdivisions ((start end count &key num-divisions force-parallel) &body body)

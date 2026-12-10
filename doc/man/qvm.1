@@ -87,8 +87,9 @@ available. This includes the memory for wavefunctions that are
 allocated natively (see --default-allocation), and for copies of
 them, the request itself, and its results.
 .IP "--parallelization-limit <n>"
-Specify the number of qubits a program must contain before parallelization
-kicks in. The default value is unspecified.
+Specify the number of qubits a wavefunction must have before gates and
+other operations on it are done in parallel by the workers. The
+default is 19.
 .IP "--benchmark-type <name>"
 (Benchmark Mode) Run the benchmark named <name>. Benchmarks include
 "bell", "qft", "hadamard", "qulacs", "baseline", "interleaved-measurements".

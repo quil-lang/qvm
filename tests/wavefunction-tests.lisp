@@ -82,3 +82,61 @@
       (signals error (qvm:apply-matrix-operator (operator "X") (make-vector 1 1) (qvm::nat-tuple 0)))
       (qvm:apply-matrix-operator (operator "X") wf (qvm::nat-tuple 1))
       (is (double-float= 1 (qvm:probability (aref wf 2)) 1d-14)))))
+
+(defun reference-apply-operator (matrix wavefunction qubits)
+  "Return the result of applying the square matrix MATRIX to the vector WAVEFUNCTION on the qubits QUBITS, a list of qubit indexes in Quil's order (the first one is the most significant bit of the matrix's indexes), computed by explicit summation."
+  (let* ((bits (reverse qubits))
+         (size (expt 2 (length qubits)))
+         (result (make-vector (length wavefunction))))
+    (dotimes (address (length wavefunction) result)
+      (let ((row 0))
+        (loop :for q :in bits
+              :for j :from 0
+              :when (logbitp q address)
+                :do (setf row (logior row (ash 1 j))))
+        (dotimes (col size)
+          (let ((source address))
+            (loop :for q :in bits
+                  :for j :from 0
+                  :do (setf source (dpb (ldb (byte 1 j) col) (byte 1 q) source)))
+            (setf (aref result address)
+                  (+ (aref result address)
+                     (* (aref matrix row col) (aref wavefunction source))))))))))
+
+(defun random-cflonum ()
+  (complex (- (random 2d0) 1d0) (- (random 2d0) 1d0)))
+
+(defun random-state-vector (num-qubits)
+  "A vector of 2^NUM-QUBITS random amplitudes, not normalized."
+  (map-into (make-vector (expt 2 num-qubits)) #'random-cflonum))
+
+(defun random-matrix (num-qubits)
+  "Return a square matrix of random complex entries acting on NUM-QUBITS qubits."
+  (let* ((size (expt 2 num-qubits))
+         (matrix (qvm::make-matrix size)))
+    (dotimes (i size matrix)
+      (dotimes (j size)
+        (setf (aref matrix i j) (random-cflonum))))))
+
+(defun max-difference (u v)
+  (loop :for x :across u
+        :for y :across v
+        :maximize (abs (- x y))))
+
+(deftest test-apply-matrix-operator-matches-reference ()
+  "Dense operators are applied like explicit summation does, on any qubits, serially and in parallel."
+  (let ((*random-state* (sb-ext:seed-random-state 2718)))
+    (dotimes (trial 24)
+      (let* ((k (+ 1 (random 4)))
+             (n (+ k (random 3)))
+             (qubits (subseq (alexandria:shuffle (alexandria:iota n)) 0 k))
+             (matrix (random-matrix k))
+             (wf (random-state-vector n))
+             (expected (reference-apply-operator matrix wf qubits)))
+        (dolist (threshold '(30 1))
+          (let ((qvm:*qubits-required-for-parallelization* threshold))
+            (dolist (kernels (list qvm::*available-kernels* nil))
+              (let ((qvm::*available-kernels* kernels)
+                    (result (copy-seq wf)))
+                (qvm:apply-matrix-operator matrix result (apply #'qvm::nat-tuple qubits))
+                (is (> 1d-12 (max-difference expected result)))))))))))

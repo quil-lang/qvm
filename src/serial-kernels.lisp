@@ -4,43 +4,121 @@
 
 (in-package #:qvm)
 
-;;; This file provides functionality for "serial kernels". These are
-;;; gate application functions which do *not* operate in parallel and
-;;; which are *not* generic in qubit count. These can be faster than
-;;; the general methods of the QVM for low numbers of qubits
-;;; (approx. less than 30).
+;;; This file provides "kernels": gate application functions which
+;;; are specialized to the number of qubits of a dense operator.
+;;; They're faster than the general methods of the QVM. On quantum
+;;; states of fewer than *QUBITS-REQUIRED-FOR-PARALLELIZATION* qubits,
+;;; kernels run serially; on larger ones, they divide their work among
+;;; the workers of LPARALLEL:*KERNEL*.
 ;;;
-;;; Note that "serial kernels" are not at all necessary in the
-;;; QVM. The more general function APPLY-OPERATOR is capable of
-;;; working with any number of qubits without the need of special
-;;; macrology. In other words, this file could be entirely deleted and
-;;; things will still work.
+;;; Note that kernels are not at all necessary in the QVM. The more
+;;; general function APPLY-OPERATOR is capable of working with any
+;;; number of qubits without the need of special macrology, and the
+;;; QVM uses it for every operator when *AVAILABLE-KERNELS* is NIL.
 
-(defmacro define-serial-kernel (name num-qubits)
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;; Amplitude Groups ;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+;;; An operator on k qubits acts on groups of 2^k amplitudes whose
+;;; addresses differ only in the bits of those qubits. A group is
+;;; identified by its base address, in which those bits are zero, and
+;;; kernels visit the groups in the order of their base addresses: the
+;;; Ith group's base address is I with zero bits injected at the
+;;; positions of the qubits. A range of consecutive groups is visited
+;;; with one such injection, and a few logical operations per group.
+
+(declaim (inline group-base-address))
+(defun group-base-address (index mask)
+  "Return the INDEX'th smallest non-negative integer whose bits that are set in MASK are zero."
+  (declare (type alexandria:non-negative-fixnum index mask)
+           #.*optimize-dangerously-fast*)
+  (loop :until (zerop mask) :do
+    ;; Inject a zero bit at the position of the lowest bit of MASK.
+    (let ((low-bits (1- (logand mask (- mask)))))
+      (declare (type alexandria:non-negative-fixnum low-bits))
+      (setf index (logior (logand index low-bits)
+                          (the alexandria:non-negative-fixnum
+                               (ash (logandc2 index low-bits) 1)))
+            mask (logand mask (1- mask)))))
+  index)
+
+(defmacro do-amplitude-groups ((address mask start end) &body body)
+  "Execute BODY for each of the groups of amplitudes from the START'th (inclusive) to the END'th (exclusive) whose addresses differ in the bits of the non-negative integer MASK, with ADDRESS bound to the base address of each group."
+  (alexandria:with-gensyms (m)
+    (alexandria:once-only (start end)
+      `(let* ((,m ,mask)
+              (,address (group-base-address ,start ,m)))
+         (declare (type alexandria:non-negative-fixnum ,m ,address))
+         (loop :repeat (- ,end ,start) :do
+           (progn ,@body)
+           ;; Setting the bits of the mask makes the increment carry
+           ;; over them to the next base address.
+           (setf ,address (logandc2 (the alexandria:non-negative-fixnum
+                                         (1+ (logior ,address ,m)))
+                                    ,m)))))))
+
+(declaim (inline parallel-pieces))
+(defun parallel-pieces (wavefunction)
+  "Return the number of pieces into which to divide the work of applying an operator to the quantum state WAVEFUNCTION, for the workers of LPARALLEL:*KERNEL* to do concurrently. This is one piece per 2^(N - 1) amplitudes, where N is *QUBITS-REQUIRED-FOR-PARALLELIZATION*, up to the number of workers: dividing work costs time, so smaller pieces aren't worth it.
+
+The work isn't divided (the result is 1) if WAVEFUNCTION has fewer than N qubits, if there isn't a kernel with several workers, or if this is called by one of them: a worker that waits for the work it hands out could keep it from being done."
+  (declare (type quantum-state wavefunction))
+  (let ((size (length wavefunction))
+        (threshold *qubits-required-for-parallelization*))
+    (if (and (<= (expt 2 threshold) size)
+             lparallel:*kernel*
+             (null (lparallel:kernel-worker-index)))
+        (min (lparallel:kernel-worker-count)
+             (ash size (- 1 threshold)))
+        1)))
+
+(defmacro with-group-ranges ((start end count &key (pieces 1)) &body body)
+  "Execute BODY with START and END bound to the bounds of ranges of groups of amplitudes, which together cover the groups numbered from 0 (inclusive) to COUNT (exclusive). If the number PIECES is greater than one, BODY is executed for as many ranges as possible (up to that number) concurrently, by the workers of LPARALLEL:*KERNEL* and the calling thread. Otherwise, BODY is executed once, for all of the groups. Return NIL.
+
+BODY appears twice in the expansion, so that the serial case doesn't allocate a closure."
+  (alexandria:with-gensyms (n p)
+    `(let ((,n ,count)
+           (,p ,pieces))
+       (declare (type alexandria:non-negative-fixnum ,n ,p))
+       (if (< 1 (min ,n ,p))
+           (call-on-ranges-in-parallel
+            (lambda (,start ,end)
+              (declare (type alexandria:non-negative-fixnum ,start ,end))
+              ,@body
+              nil)
+            (subdivide ,n (min ,n ,p)))
+           (let ((,start 0)
+                 (,end ,n))
+             (declare (type alexandria:non-negative-fixnum ,start ,end))
+             ,@body))
+       nil)))
+
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;; Dense Kernels ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(defmacro define-matrix-kernel (name num-qubits)
   "Define a function named NAME which has the lambda list
 
     (OP WF Q0 ... Qn-1)
 
-which applies the gate OP (represented as a QUANTUM-OPERATOR) to the wavefunction WF (represented as a QUANTUM-STATE) with qubits Q0 ... Qn-1, where N = NUM-QUBITS.
+which applies the gate OP (represented as a QUANTUM-OPERATOR) to the wavefunction WF (represented as a QUANTUM-STATE) with qubits Q0 ... Qn-1, where N = NUM-QUBITS, and Q0 corresponds to the least significant bit of the indexes of OP.
 
 This function mutates WF and is unsafe.
 "
   (check-type name symbol)
   (check-type num-qubits (integer 1))
-  (let ((qubits (loop :for i :below num-qubits
-                      :collect (alexandria:format-symbol nil "Q~D" i)))
-        (qubit-bits (loop :for i :below num-qubits
-                          :collect (alexandria:format-symbol nil "B~D" i)))
-        (limits (loop :for i :below num-qubits
-                      :collect (alexandria:format-symbol nil "L~D" i)))
-        (strides (loop :for i :from 0 :below num-qubits
-                       :collect (alexandria:format-symbol nil "STRIDE~D" i)))
-        (loop-vars (loop :for i :from 0 :to num-qubits
-                         :collect (alexandria:format-symbol nil "K~D" i)))
-        (amplitude-indexes (loop :for i :below (expt 2 num-qubits)
-                                 :collect (alexandria:format-symbol nil "I~v,'0B" num-qubits i)))
-        (amplitudes (loop :for i :below (expt 2 num-qubits)
-                          :collect (alexandria:format-symbol nil "A~v,'0B" num-qubits i))))
+  (let* ((size (expt 2 num-qubits))
+         (qubits (loop :for i :below num-qubits
+                       :collect (alexandria:format-symbol nil "Q~D" i)))
+         (qubit-bits (loop :for i :below num-qubits
+                           :collect (alexandria:format-symbol nil "B~D" i)))
+         (amplitude-indexes (loop :for i :below size
+                                  :collect (alexandria:format-symbol nil "I~v,'0B" num-qubits i)))
+         (amplitudes (loop :for i :below size
+                           :collect (alexandria:format-symbol nil "A~v,'0B" num-qubits i)))
+         (entries (loop :for row :below size
+                        :collect (loop :for col :below size
+                                       :collect (alexandria:format-symbol nil "M~D-~D" row col)))))
     `(defun ,name (op wf ,@qubits)
        ,(format nil "Apply a ~D-qubit~:P operator OP to the wavefunction WF on qubits ~{~A~^, ~}.
 
@@ -51,127 +129,46 @@ Note: This function is raw and unsafe. Pass bad data => get a crash."
                 (type quantum-operator op)
                 (type nat-tuple-element ,@qubits)
                 ,*optimize-dangerously-fast*)
-       (flet ((kernel-function (wf op ,@amplitude-indexes)
-                (declare (type quantum-state wf)
-                         (type alexandria:array-index ,@amplitude-indexes))
-                (let ,(loop :for amp :in amplitudes
-                            :for amp-idx :in amplitude-indexes
-                            :collect `(,amp (aref wf ,amp-idx)))
-                  (setf
-                   ,@(loop :for row :from 0
-                           :for amp-idx :in amplitude-indexes
-                           :collect `(aref wf ,amp-idx)
-                           :collect `(+ ,@(loop :for col :from 0
-                                                :for amp :in amplitudes
-                                                :collect `(* ,amp (aref op ,row ,col))))))
-                  wf)))
-         (declare (inline kernel-function))
-         (let ((n (length wf))
-               (sorted-qubits (make-array ,num-qubits :element-type 'nat-tuple-element
-                                                      :initial-element 0)))
-           (declare (type alexandria:array-length n)
-                    (type (simple-array nat-tuple-element (,num-qubits)) sorted-qubits)
-                    (dynamic-extent sorted-qubits))
-           ;; We have to sort the incoming qubits so that we can
-           ;; iterate through the amplitudes correctly. More
-           ;; specifically, we need to know the start and end
-           ;; positions in the bitstring to iterate through, and the
-           ;; start-end pairs are determined by the qubits in sorted
-           ;; order.
-           ;;
-           ;;        00c00000b00a000
-           ;;
-           ;; a, b, c are qubits and determine the substrings of
-           ;; zeros we need to increment. But critically, to
-           ;; determine the loop bounds, we need to know the pairs
-           ;; (a, b) and (b, c), which requires sorting.
-           ;;
-           ;; We write a couple specialized sorting routines inline
-           ;; here.
-           ,@(case num-qubits
-               ;; Nothing to sort.
-               ((1)
-                (list
-                 `(setf (aref sorted-qubits 0) ,(first qubits))))
-               ;; Trivial sort.
-               ((2)
-                (list
-                 (let ((q0 (first qubits))
-                       (q1 (second qubits)))
-                   `(cond
-                      ((< ,q0 ,q1)
-                       (setf (aref sorted-qubits 0) ,q0
-                             (aref sorted-qubits 1) ,q1))
-                      (t
-                       (setf (aref sorted-qubits 0) ,q1
-                             (aref sorted-qubits 1) ,q0))))))
-               ;; General sort.
-               (otherwise
-                (list
-                 `(setf ,@(loop :for i :below num-qubits
-                                :for qubit :in qubits
-                                :collect `(aref sorted-qubits ,i)
-                                :collect qubit))
-                 `(setf sorted-qubits (sort sorted-qubits #'<)))))
-           ;; Now we actually collect the bounds, and precompute the
-           ;; qubit bits.
-           (let* (,@(loop :for i :from 0
-                          :for limit :in limits
-                          :for qubit :in qubits
-                          :for qubit-bit :in qubit-bits
-                          :for stride :in strides
-                          :collect `(,qubit-bit (ash 1 ,qubit))
-                          :collect `(,limit (ash 1 (aref sorted-qubits ,i)))
-                          :collect `(,stride (ash ,limit 1))))
-             (declare (type alexandria:array-index ,@qubit-bits ,@limits ,@strides))
-             (uiop:nest
-              ,@(reverse
-                 (loop :for loop-var :in loop-vars
-                       ;; We have N because the outermost loop is
-                       ;; bound by the total size of the
-                       ;; wavefunction, which is a power-of-two
-                       ;; length.
-                       :for limit :in (append limits '(n))
-                       ;; The outermost loop also starts at 0.
-                       :for from :in (append (rest loop-vars) '(0))
-                       ;; The innermost loop (i.e., that which is
-                       ;; incrementing the LSBs) goes by 1.
-                       :for stride :in (append '(1) strides)
-                       :for to := `(+ ,from ,limit)
-                       :collect `(loop :for ,loop-var
-                                       :from ,from
-                                         :below ,to
-                                       ;; This needs to be EQL because STRIDE
-                                       ;; is (OR UNSIGNED-BYTE SYMBOL).
-                                       ,@(if (eql 1 stride)
-                                             nil
-                                             `(:by ,stride))
-                                       :do)))
-              (kernel-function
-               wf op ,@(loop :for i :below (expt 2 num-qubits)
-                             ;; We are collecting all of the
-                             ;; amplitude addresses here. The
-                             ;; first of LOOP-VARS is going to be
-                             ;; the "clean" index on which bits
-                             ;; are tagged on. As Erik Davis says,
-                             ;; we could also have all loops
-                             ;; increment from 0 (thus
-                             ;; incrementing *just* the
-                             ;; bit-substring), but that would
-                             ;; require NUM-QUBIT 'AND'
-                             ;; instructions of all of the loop
-                             ;; variables here.
-                             :collect `(+ ,(first loop-vars)
-                                          ,@(loop :for bit :below num-qubits
-                                                  :for qubit-bit :in qubit-bits
-                                                  :when (logbitp bit i)
-                                                    :collect qubit-bit)))))))))))
+       (let* (,@(loop :for qubit :in qubits
+                      :for qubit-bit :in qubit-bits
+                      :collect `(,qubit-bit (ash 1 ,qubit)))
+              (mask (logior ,@qubit-bits)))
+         (declare (type alexandria:non-negative-fixnum mask ,@qubit-bits))
+         (with-group-ranges (start end (ash (length wf) (- ,num-qubits))
+                             :pieces (parallel-pieces wf))
+           ;; Load the matrix once per range of groups.
+           (let ,(loop :for row :in entries
+                       :for r :from 0
+                       :append (loop :for entry :in row
+                                     :for c :from 0
+                                     :collect `(,entry (aref op ,r ,c))))
+             (declare (type cflonum ,@(apply #'append entries)))
+             (do-amplitude-groups (address mask start end)
+               (let ,(loop :for i :below size
+                           :for amplitude-index :in amplitude-indexes
+                           :collect `(,amplitude-index
+                                      (+ address ,@(loop :for bit :below num-qubits
+                                                         :for qubit-bit :in qubit-bits
+                                                         :when (logbitp bit i)
+                                                           :collect qubit-bit))))
+                 (declare (type alexandria:non-negative-fixnum ,@amplitude-indexes))
+                 (let ,(loop :for amplitude :in amplitudes
+                             :for amplitude-index :in amplitude-indexes
+                             :collect `(,amplitude (aref wf ,amplitude-index)))
+                   (declare (type cflonum ,@amplitudes))
+                   (setf ,@(loop :for amplitude-index :in amplitude-indexes
+                                 :for row :in entries
+                                 :collect `(aref wf ,amplitude-index)
+                                 :collect `(+ ,@(loop :for amplitude :in amplitudes
+                                                      :for entry :in row
+                                                      :collect `(* ,amplitude ,entry)))))))))))
+       wf)))
 
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;; One Qubit ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 #-(and qvm-intrinsics qvm-avx2)
-(define-serial-kernel apply-1q-operator 1)
+(define-matrix-kernel apply-1q-operator 1)
 
 #+(and qvm-intrinsics qvm-avx2)
 (defun apply-1q-operator (operator wavefunction q)
@@ -182,30 +179,31 @@ Note: This function is raw and unsafe. Pass bad data => get a crash."
            (type quantum-operator operator)
            (type nat-tuple-element q)
            (optimize speed (safety 0) (debug 0) (space 0)))
-  (let ((n/2 (half (length wavefunction))))
-    ;; Load the matrix into registers.
-    (with-parallel-subdivisions (start end n/2)
+  (let ((mask (ash 1 q)))
+    (declare (type alexandria:non-negative-fixnum mask))
+    (with-group-ranges (start end (half (length wavefunction))
+                        :pieces (parallel-pieces wavefunction))
+      ;; Load the matrix into registers.
       (multiple-value-bind (vyr vyi xzr xzi)
           (qvm-intrinsics::2x2matrix-to-simd (aref operator 0 0)
                                              (aref operator 0 1)
                                              (aref operator 1 0)
                                              (aref operator 1 1))
-        (loop :for i :from start :below end :do
-          (let* ((ai (inject-bit i q))
-                 (bi (dpb 1 (byte 1 q) ai)))
-            (multiple-value-bind (p q)
+        (do-amplitude-groups (ai mask start end)
+          (let ((bi (logior ai mask)))
+            (multiple-value-bind (p0 p1)
                 (qvm-intrinsics::matmul2-simd vyr vyi xzr xzi
                                               (aref wavefunction ai)
                                               (aref wavefunction bi))
-              (setf (aref wavefunction ai) p
-                    (aref wavefunction bi) q))))
-        wavefunction))))
+              (setf (aref wavefunction ai) p0
+                    (aref wavefunction bi) p1)))))))
+  wavefunction)
 
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;; Two Qubits ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 #-(and qvm-intrinsics qvm-avx2)
-(define-serial-kernel apply-2q-operator 2)
+(define-matrix-kernel apply-2q-operator 2)
 
 #+(and qvm-intrinsics qvm-avx2)
 (defun apply-2q-operator (operator wavefunction q0 q1)
@@ -217,72 +215,65 @@ Note: This function is raw and unsafe. Pass bad data => get a crash."
            (type nat-tuple-element q0)
            (type nat-tuple-element q1)
            (optimize speed (safety 0) (debug 0) (space 0)))
-  (let* ((n/4 (floor (length wavefunction) 4))
-         (p0  (min q0 q1))
-         (p1  (max q0 q1))
-         (q0-mask (ash 1 q0))
+  (let* ((q0-mask (ash 1 q0))
          (q1-mask (ash 1 q1))
+         (mask (logior q0-mask q1-mask))
          (matrix-storage (sb-ext:array-storage-vector operator)))
+    (declare (type alexandria:non-negative-fixnum q0-mask q1-mask mask)
+             (type (simple-array cflonum (*)) matrix-storage))
     (macrolet ((aref-matrix (i j)
                  (let ((index (+ j (* 4 i))))
                    `(aref matrix-storage ,index))))
-      (with-parallel-subdivisions (start end n/4)
-        (loop :for i :from start :below end :do
-          (let* ((ai (inject-bit (inject-bit i p0) p1))
-                 (bi (logior ai q0-mask))
-                 (ci (logior ai q1-mask))
-                 (di (logior bi ci)))
-            (let ((a0 (aref wavefunction ai))
-                  (a1 (aref wavefunction bi))
-                  (a2 (aref wavefunction ci))
-                  (a3 (aref wavefunction di)))
-              (let ((m00 (aref-matrix 0 0))
-                    (m01 (aref-matrix 0 1))
-                    (m02 (aref-matrix 0 2))
-                    (m03 (aref-matrix 0 3))
-                    (m10 (aref-matrix 1 0))
-                    (m11 (aref-matrix 1 1))
-                    (m12 (aref-matrix 1 2))
-                    (m13 (aref-matrix 1 3)))
-                (multiple-value-bind (m0r m0i m1r m1i m2r m2i m3r m3i)
-                    (qvm-intrinsics::2x4matrix-to-simd m00 m01 m02 m03 m10 m11 m12 m13)
-                  (multiple-value-bind (r0 r1)
-                      (qvm-intrinsics::matmul4-simd-half m0r m0i m1r m1i m2r m2i m3r m3i a0 a1 a2 a3)
-                    (setf (aref wavefunction ai) r0
-                          (aref wavefunction bi) r1))))
-              (let ((m20 (aref-matrix 2 0))
-                    (m21 (aref-matrix 2 1))
-                    (m22 (aref-matrix 2 2))
-                    (m23 (aref-matrix 2 3))
-                    (m30 (aref-matrix 3 0))
-                    (m31 (aref-matrix 3 1))
-                    (m32 (aref-matrix 3 2))
-                    (m33 (aref-matrix 3 3)))
-                (multiple-value-bind (m4r m4i m5r m5i m6r m6i m7r m7i)
-                    (qvm-intrinsics::2x4matrix-to-simd m20 m21 m22 m23 m30 m31 m32 m33)
-                  (multiple-value-bind (r2 r3)
-                      (qvm-intrinsics::matmul4-simd-half m4r m4i m5r m5i m6r m6i m7r m7i a0 a1 a2 a3)
-                    (setf (aref wavefunction ci) r2
-                          (aref wavefunction di) r3)))))))
-        wavefunction))))
+      (with-group-ranges (start end (floor (length wavefunction) 4)
+                          :pieces (parallel-pieces wavefunction))
+        ;; Load the matrix into registers once per range of groups,
+        ;; rather than once per group: SBCL doesn't hoist loop
+        ;; invariants.
+        (multiple-value-bind (m0r m0i m1r m1i m2r m2i m3r m3i)
+            (qvm-intrinsics::2x4matrix-to-simd (aref-matrix 0 0) (aref-matrix 0 1)
+                                               (aref-matrix 0 2) (aref-matrix 0 3)
+                                               (aref-matrix 1 0) (aref-matrix 1 1)
+                                               (aref-matrix 1 2) (aref-matrix 1 3))
+          (multiple-value-bind (m4r m4i m5r m5i m6r m6i m7r m7i)
+              (qvm-intrinsics::2x4matrix-to-simd (aref-matrix 2 0) (aref-matrix 2 1)
+                                                 (aref-matrix 2 2) (aref-matrix 2 3)
+                                                 (aref-matrix 3 0) (aref-matrix 3 1)
+                                                 (aref-matrix 3 2) (aref-matrix 3 3))
+            (do-amplitude-groups (ai mask start end)
+              (let* ((bi (logior ai q0-mask))
+                     (ci (logior ai q1-mask))
+                     (di (logior bi q1-mask))
+                     (a0 (aref wavefunction ai))
+                     (a1 (aref wavefunction bi))
+                     (a2 (aref wavefunction ci))
+                     (a3 (aref wavefunction di)))
+                (multiple-value-bind (r0 r1)
+                    (qvm-intrinsics::matmul4-simd-half m0r m0i m1r m1i m2r m2i m3r m3i a0 a1 a2 a3)
+                  (setf (aref wavefunction ai) r0
+                        (aref wavefunction bi) r1))
+                (multiple-value-bind (r2 r3)
+                    (qvm-intrinsics::matmul4-simd-half m4r m4i m5r m5i m6r m6i m7r m7i a0 a1 a2 a3)
+                  (setf (aref wavefunction ci) r2
+                        (aref wavefunction di) r3)))))))))
+  wavefunction)
+
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;; More Qubits ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(define-serial-kernel apply-3q-operator 3)
+(define-matrix-kernel apply-3q-operator 3)
 
 
 ;;;;;;;;;;;;;;;;;;;;;;;;; Available Kernels ;;;;;;;;;;;;;;;;;;;;;;;;;;
-
-;;; The use of these kernels is dictated by
-;;; QUBIT-LIMIT-FOR-USING-SERIAL-KERNELS.
 
 (defvar *available-kernels*
   (list (cons 1 'apply-1q-operator)
         (cons 2 'apply-2q-operator)
         (cons 3 'apply-3q-operator))
-  "An association list of kernels. The keys are integers representing number of qubits, and values are symbols designating function names corresponding to an operator whose lambda list is that described in DEFINE-SERIAL-KERNEL.")
+  "An association list of kernels for dense operators. The keys are integers representing number of qubits, and values are symbols designating function names corresponding to an operator whose lambda list is that described in DEFINE-MATRIX-KERNEL.
 
-(defun find-serial-kernel (n)
-  "Find a serial gate application kernel for an N-qubit operator."
+If this is NIL, the general function APPLY-OPERATOR applies every operator.")
+
+(defun find-matrix-kernel (n)
+  "Find a gate application kernel for a dense N-qubit operator."
   (check-type n (integer 1))
   (cdr (assoc n *available-kernels* :test #'=)))
