@@ -193,18 +193,11 @@
     (assert (< rank (number-of-processes addresses)))
     (setf (slot-value addresses 'number-of-addresses) (%number-of-addresses addresses))))
 
-(defun make-addresses (&rest args)
+(defun make-addresses (&rest args &key (rank (mpi-comm-rank)) &allow-other-keys)
   "Convenience function to instantiate ADDRESS classes."
-  (flet ((popf (place indicator &optional default)
-           (let ((value (getf place indicator default)))
-             (remf place indicator)
-             (values value place))))
-
-    (multiple-value-bind (rank args)
-        (popf args :rank (mpi-comm-rank))
-
-      (make-instance 'addresses :rank rank
-                                :global-addresses (apply #'make-instance 'global-addresses args)))))
+  (make-instance 'addresses :rank rank
+                 :global-addresses (apply #'make-instance 'global-addresses
+                                          (alexandria:remove-from-plist args ':rank))))
 
 (defmethod make-addresses-like ((addresses addresses) &key (rank nil rank-p) (permutation nil permutation-p))
   "Create a copy of ADDRESSES with rank equal to RANK and, possibly permutation set to PERMUTATION."
@@ -268,23 +261,13 @@ Returns the effective permutation (i.e., π₂ ∘ π₁⁻¹) as well as the ne
 
 (defmethod offset ((addresses addresses) address)
   "Find the index (offset) of the amplitude corresponding to ADDRESS. Return NIL if address is not in ADDRESSES."
-  ;; XXX blend address-memberp with this function to avoid redundant work.
-  (when (address-member address addresses)
-    (let* ((rank (rank addresses))
+  (multiple-value-bind (owner offset) (address-owner-and-offset (global-addresses addresses) address)
+    (when (= owner (rank addresses)) offset)))
 
-           (global-addresses (global-addresses addresses))
-           (block-size (block-size global-addresses))
-           (blocks-per-process (blocks-per-process global-addresses))
-           (remainder-blocks (remainder-blocks global-addresses))
-           (number-of-blocks (number-of-blocks global-addresses))
-
-           (initial-address (get-initial-address (global-addresses addresses) address))
-           (start-of-remainder-addresses (* block-size (- number-of-blocks remainder-blocks))))
-
-      (if (< initial-address start-of-remainder-addresses)
-          (- initial-address (* rank blocks-per-process block-size))
-          (+ (* blocks-per-process block-size)
-             (- initial-address start-of-remainder-addresses (* rank block-size)))))))
+(defun physical-address (rank offset regular-size block-size processes)
+  (if (< offset regular-size)
+      (+ (* rank regular-size) offset)
+      (+ (* (1- processes) regular-size) (* rank block-size) offset)))
 
 (defmethod get-address-by-offset ((addresses addresses) offset)
   "Return the address located at OFFSET within ADDRESSES or NIL if the offset exceeds the number of addresses held."
@@ -302,13 +285,8 @@ Returns the effective permutation (i.e., π₂ ∘ π₁⁻¹) as well as the ne
     (assert (not (minusp offset)))
 
     (when (< offset number-of-addresses)
-      (let ((base-address (if (< offset (* blocks-per-process block-size))
-                              (* rank blocks-per-process block-size)
-                              (* block-size
-                                 (+ rank
-                                    (* blocks-per-process
-                                       (1- number-of-processes)))))))
-        (apply-qubit-permutation permutation (+ offset base-address))))))
+      (apply-qubit-permutation permutation (physical-address rank offset (* blocks-per-process block-size)
+                                                            block-size number-of-processes)))))
 
 (defun %get-address-ranges (addresses)
   (let* ((rank (rank addresses))

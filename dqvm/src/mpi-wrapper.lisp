@@ -4,12 +4,15 @@
 (include "mpi.h")
 (in-package #:dqvm2)
 
+(defwrapper* dqvm-address-size :int ()
+  "return sizeof(MPI_Aint);")
+
 (defwrapper* dqvm-indexed-request :int
-    ((buffer :pointer) (count :int) (offsets ("const int *" :pointer))
+    ((buffer :pointer) (count :int) (offsets ("const MPI_Aint *" :pointer))
      (width :int) (sendp :int) (peer :int) (tag :int) (comm ("MPI_Comm" mpi:mpi-comm))
      (request ("MPI_Request *" :pointer)))
   "MPI_Datatype type, amplitude = width == 2 * sizeof(float) ? MPI_C_FLOAT_COMPLEX : MPI_C_DOUBLE_COMPLEX;"
-  "int rc = MPI_Type_create_indexed_block(count, 1, offsets, amplitude, &type);"
+  "int rc = MPI_Type_create_hindexed_block(count, 1, offsets, amplitude, &type);"
   "if (rc != MPI_SUCCESS) return rc;"
   "rc = MPI_Type_commit(&type);"
   "if (rc == MPI_SUCCESS)"
@@ -50,8 +53,8 @@
 (defwrapper* dqvm-file-transfer :int
     ((file ("MPI_File *" :pointer)) (writep :int) (offset :long-long) (buffer :pointer) (nbytes :int))
   "MPI_Status status;"
-  "int count, rc = writep ? MPI_File_write_at(*file, offset, buffer, nbytes, MPI_BYTE, &status)"
-  "                       : MPI_File_read_at(*file, offset, buffer, nbytes, MPI_BYTE, &status);"
+  "int count, rc = writep ? MPI_File_write_at_all(*file, offset, buffer, nbytes, MPI_BYTE, &status)"
+  "                       : MPI_File_read_at_all(*file, offset, buffer, nbytes, MPI_BYTE, &status);"
   "if (rc != MPI_SUCCESS) return rc;"
   "rc = MPI_Get_count(&status, MPI_BYTE, &count);"
   "if (rc != MPI_SUCCESS) return rc;"

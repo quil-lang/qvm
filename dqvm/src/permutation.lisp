@@ -13,11 +13,7 @@
              alexandria:non-negative-fixnum)))
 
 (defclass permutation ()
-  ((number-of-transpositions
-    :initarg :number-of-transpositions
-    :type alexandria:non-negative-integer
-    :documentation "Number of transpositions defining the permutation.")
-   (transpositions
+  ((transpositions
     :initarg :transpositions
     :type list
     :reader permutation-transpositions
@@ -73,8 +69,7 @@ Note that in the example above, the transposition (0 2) was automatically added.
           :unless (= a b) :do
             (pushnew (cons a b) transpositions* :test #'equal))
 
-    (setf (slot-value permutation 'number-of-transpositions) (length transpositions*)
-          (slot-value permutation 'transpositions) (sort transpositions* #'< :key #'first))
+    (setf (slot-value permutation 'transpositions) (sort transpositions* #'< :key #'first))
 
     permutation))
 
@@ -86,8 +81,7 @@ Note that in the example above, the transposition (0 2) was automatically added.
     (let ((inverse-permutation (make-instance 'permutation))
           (transpositions (permutation-transpositions permutation)))
 
-      (setf (slot-value inverse-permutation 'transpositions) (loop :for (a . b) :in transpositions :collect (cons b a))
-            (slot-value inverse-permutation 'number-of-transpositions) (slot-value permutation 'number-of-transpositions))
+      (setf (slot-value inverse-permutation 'transpositions) (loop :for (a . b) :in transpositions :collect (cons b a)))
 
       inverse-permutation)))
 
@@ -123,7 +117,8 @@ DQVM2> (apply-permutation (make-permutation '((2 . 1) (1 . 0))) 2)
 
 (defun-inlinable apply-inverse-permutation (permutation item)
   "Apply PERMUTATION⁻¹ to ITEM."
-  (apply-permutation (inverse-permutation permutation) item))
+  (let ((pair (and permutation (rassoc item (permutation-transpositions permutation)))))
+    (if pair (car pair) item)))
 
 (defun compose-permutations (&rest permutations)
   "Return a new permutation that is the composition of PERMUTATIONS.
@@ -175,29 +170,18 @@ DQVM2> (write (apply-qubit-permutation (make-permutation '((2 . 0))) #b001) :bas
            (type (or null permutation) permutation)
            (type qvm:amplitude-address address))
 
-  (the qvm:amplitude-address
-       (if permutation
-           (let* ((transpositions (slot-value permutation 'transpositions))
-                  (number-of-transpositions (slot-value permutation 'number-of-transpositions))
-                  (bit-vector (make-array number-of-transpositions :element-type 'bit)))
-             ;; (declare (dynamic-extent bit-vector))
-
-             (loop :for index :from 0
-                   :for transposition :in transpositions :do
-                     (setf (bit bit-vector index) (ldb (byte 1 (first transposition))
-                                                       address)))
-
-             (loop :for index :from 0
-                   :for transposition :of-type transposition :in transpositions :do
-                     (setf address (dpb (bit bit-vector index)
-                                        ;; (byte 1 (the (unsigned-byte 6) (rest transposition))) ; Enable this for speed (assumes a maximum of 64 qubits).
-                                        (byte 1 (rest transposition))
-                                        address))
-                   :finally (return address)))
-           address)))
+  (let ((result address))
+    (when permutation
+      (loop for (from . to) in (permutation-transpositions permutation)
+            do (setf result (dpb (ldb (byte 1 from) address) (byte 1 to) result))))
+    result))
 
 (defun-inlinable apply-inverse-qubit-permutation (permutation address)
-  (apply-qubit-permutation (inverse-permutation permutation) address))
+  (let ((result address))
+    (when permutation
+      (loop for (to . from) in (permutation-transpositions permutation)
+            do (setf result (dpb (ldb (byte 1 from) address) (byte 1 to) result))))
+    result))
 
 (defun print-qubit-permutation (permutation &optional number-of-qubits
                                               (stream *standard-output*))

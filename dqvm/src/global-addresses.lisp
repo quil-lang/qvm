@@ -121,23 +121,23 @@ Note that this may not be the number of blocks in the processes. To obtain that,
   (let ((initial-address (get-initial-address global-addresses address)))
     (nth-value 0 (floor initial-address (block-size global-addresses)))))
 
+(defun physical-owner-and-offset (address regular-size block-size processes)
+  (let ((tail-start (* regular-size processes)))
+    (cond
+      ((< address tail-start) (floor address regular-size))
+      (t (multiple-value-bind (rank offset) (floor (- address tail-start) block-size)
+           (values rank (+ regular-size offset)))))))
+
+(defun address-owner-and-offset (global-addresses address)
+  (assert (<= 0 address (1- (number-of-addresses global-addresses))))
+  (let ((block (block-size global-addresses)))
+    (physical-owner-and-offset (get-initial-address global-addresses address)
+                               (* block (blocks-per-process global-addresses)) block
+                               (number-of-processes global-addresses))))
+
 (defmethod get-rank-by-address ((global-addresses global-addresses) address)
-  "Find the MPI rank of ADDRESS using ADDRESSES.
-
-This method returns the rank where the address is located. If ADDRESS is NIL, the return value is also NIL."
-  (let ((number-of-processes (number-of-processes global-addresses))
-        (block-size (block-size global-addresses))
-        (blocks-per-process (blocks-per-process global-addresses))
-        (remainder-blocks (remainder-blocks global-addresses))
-        (number-of-blocks (number-of-blocks global-addresses)))
-
-    (assert (not (minusp address)))
-    (assert (< address (number-of-addresses global-addresses)))
-
-    (let ((initial-address (get-initial-address global-addresses address)))
-      (if (< initial-address (* (- number-of-blocks remainder-blocks) block-size))
-          (nth-value 0 (floor initial-address (* blocks-per-process block-size)))
-          (mod (floor initial-address block-size) number-of-processes)))))
+  "Find the MPI rank containing the logical ADDRESS."
+  (values (address-owner-and-offset global-addresses address)))
 
 (defmethod get-rank-by-block ((global-addresses global-addresses) block-index)
   (let ((number-of-blocks (number-of-blocks global-addresses))

@@ -5,7 +5,7 @@
 (in-package #:dqvm2)
 
 (defvar *logger* nil "Global logging facility (per MPI rank).")
-(defparameter *log-level* :debug "Default log level")
+(defparameter *log-level* ':info "Default log level")
 
 (defun make-logger (name &key (maximum-priority *log-level*))
   "Create a logger called NAME with priority specified by MAXIMUM-PRIORITY."
