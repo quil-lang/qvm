@@ -208,6 +208,15 @@
 (defgeneric measure-all-state (state qvm)
   (:documentation "The protocol for MEASURE-ALL differs by the STATE type of the QVM."))
 
+(defun collapse-to-basis-state (wavefunction basis-state)
+  "Set WAVEFUNCTION to the basis state BASIS-STATE, as measuring all of its qubits with that result does (up to a phase)."
+  ;; Reset to |0>
+  (bring-to-zero-state wavefunction)
+  ;; Rotate the amplitude to BASIS-STATE.
+  (rotatef (aref wavefunction 0)
+           (aref wavefunction basis-state))
+  wavefunction)
+
 (defmethod measure-all-state ((state pure-state) (qvm base-qvm))
   (flet ((index-to-bits (n)
            (loop :for i :below (number-of-qubits qvm)
@@ -216,12 +225,7 @@
            (basis-state (sample-wavefunction-as-distribution-in-parallel-truly
                          wf
                          (flonum (random 1.0d0)))))
-      ;; Reset to |0>
-      (bring-to-zero-state wf)
-      ;; Rotate the amplitude to BASIS-STATE.
-      (rotatef (aref wf 0)
-               (aref wf basis-state))
-
+      (collapse-to-basis-state wf basis-state)
       ;; Return.
       (values qvm (index-to-bits basis-state)))))
 
@@ -361,3 +365,131 @@ updated list of measured bits."
                                          :initial-element 0)))
     (dotimes (trial num-samples samples)
       (setf (aref samples trial) (sample-cumulative-distribution cdf)))))
+
+(defun random-uniforms (n)
+  "Return a vector of N random numbers drawn uniformly from [0, 1)."
+  (let ((uniforms (make-array n :element-type 'flonum)))
+    (dotimes (k n uniforms)
+      (setf (aref uniforms k) (random (flonum 1))))))
+
+(defun sort-uniforms (uniforms)
+  "Return a vector of the positions of the elements of the vector UNIFORMS, which are numbers in [0, 1), in increasing order of the elements. The expected time taken is linear if the elements are uniformly distributed."
+  (declare #.*optimize-briskly*
+           (type (simple-array flonum (*)) uniforms))
+  (let* ((n (length uniforms))
+         (starts (make-array (1+ n) :element-type 'alexandria:non-negative-fixnum
+                                    :initial-element 0))
+         (order (make-array n :element-type 'alexandria:non-negative-fixnum
+                              :initial-element 0)))
+    (flet ((bucket (k)
+             ;; The elements are in [0, 1), so this is below N.
+             (min (1- n) (truncate (* n (the (real 0 1) (aref uniforms k)))))))
+      ;; Sort the positions into N buckets of equal width, which hold
+      ;; one element each on average.
+      (dotimes (k n)
+        (incf (aref starts (1+ (bucket k)))))
+      (loop :for b :from 1 :to n
+            :do (incf (aref starts b) (aref starts (1- b))))
+      (dotimes (k n)
+        (let ((b (bucket k)))
+          (setf (aref order (aref starts b)) k)
+          (incf (aref starts b))))
+      ;; Sort the positions within each bucket.
+      (loop :for i :from 1 :below n
+            :for k := (aref order i)
+            :do (let ((j i))
+                  (declare (type alexandria:non-negative-fixnum j))
+                  (loop :while (and (plusp j)
+                                    (< (aref uniforms k) (aref uniforms (aref order (1- j)))))
+                        :do (setf (aref order j) (aref order (1- j)))
+                            (decf j))
+                  (setf (aref order j) k))))
+    order))
+
+(defmacro %sample-basis-states ((index count) probability uniforms)
+  "Sample basis states as SAMPLE-BASIS-STATES does, from the COUNT basis states whose probabilities the form PROBABILITY computes, with INDEX bound to a basis state."
+  (alexandria:with-gensyms (probability-of uniforms-once count-once num-samples samples
+                            total sum order next last-likely i new-sum k)
+    `(let* ((,uniforms-once ,uniforms)
+            (,count-once ,count)
+            (,num-samples (length ,uniforms-once))
+            (,samples (make-array ,num-samples :element-type 'amplitude-address
+                                               :initial-element 0)))
+       (declare (type (simple-array flonum (*)) ,uniforms-once)
+                (type alexandria:non-negative-fixnum ,count-once ,num-samples))
+       (flet ((,probability-of (,index)
+                (declare (type amplitude-address ,index))
+                ,probability))
+         (declare (inline ,probability-of))
+         (let* (;; The random numbers are scaled by the total
+                ;; probability, as by SAMPLE-CUMULATIVE-DISTRIBUTION. It's
+                ;; summed in the same order as the cumulative
+                ;; probabilities below.
+                (,total (let ((,sum (flonum 0)))
+                          (declare (type flonum ,sum))
+                          (dotimes (,i ,count-once ,sum)
+                            (incf ,sum (,probability-of ,i)))))
+                (,order (sort-uniforms ,uniforms-once))
+                (,next 0)
+                (,sum (flonum 0))
+                (,last-likely 0))
+           (declare (type flonum ,total ,sum)
+                    (type (simple-array alexandria:non-negative-fixnum (*)) ,order)
+                    (type alexandria:non-negative-fixnum ,next ,last-likely))
+           ;; Each sample is the first basis state whose cumulative
+           ;; probability exceeds its scaled random number, so take the
+           ;; samples in increasing order of their random numbers while
+           ;; accumulating the probabilities.
+           (dotimes (,i ,count-once)
+             (when (= ,next ,num-samples)
+               (return))
+             (let ((,new-sum (+ ,sum (,probability-of ,i))))
+               (declare (type flonum ,new-sum))
+               (when (< ,sum ,new-sum)
+                 (setf ,last-likely ,i))
+               (setf ,sum ,new-sum))
+             (loop :while (and (< ,next ,num-samples)
+                               (< (* ,total (aref ,uniforms-once (aref ,order ,next))) ,sum))
+                   :do (setf (aref ,samples (aref ,order ,next)) ,i)
+                       (incf ,next)))
+           ;; Only rounding can make a scaled random number reach the
+           ;; total probability, in which case choose the last basis
+           ;; state whose probability added to the total.
+           (loop :for ,k :from ,next :below ,num-samples
+                 :do (setf (aref ,samples (aref ,order ,k)) ,last-likely))
+           ,samples)))))
+
+(defgeneric sample-basis-states (state uniforms)
+  (:documentation "For each random number in the vector UNIFORMS, which are drawn uniformly from [0, 1), sample a basis state of STATE from the distribution of the results of measuring all of its qubits. Return a vector of the samples, in the same order.
+
+The samples are those that SAMPLE-CUMULATIVE-DISTRIBUTION chooses with the same random numbers from the CUMULATIVE-DISTRIBUTION-FUNCTION of the probabilities, but the distribution isn't stored: the probabilities are summed once to scale the random numbers, and once more to choose the samples, in increasing order of their random numbers. The time taken is linear in the number of basis states and of samples (expected, for random numbers drawn uniformly), and the space taken is linear in the number of samples.")
+  (:method ((state pure-state) uniforms)
+    (check-type uniforms (simple-array flonum (*)))
+    (let ((wavefunction (state-elements state)))
+      (declare (type quantum-state wavefunction))
+      (locally (declare #.*optimize-dangerously-fast*)
+        (%sample-basis-states (i (length wavefunction))
+            (probability (aref wavefunction i))
+          uniforms))))
+  (:method ((state density-matrix-state) uniforms)
+    (check-type uniforms (simple-array flonum (*)))
+    (let* ((rho (state-elements state))
+           (dim (expt 2 (num-qubits state))))
+      (declare (type quantum-state rho)
+               (type alexandria:non-negative-fixnum dim))
+      (locally (declare #.*optimize-dangerously-fast*)
+        ;; The probabilities are the diagonal entries of the density
+        ;; matrix, which rounding may make slightly negative.
+        (%sample-basis-states (i dim)
+            (max (flonum 0) (realpart (aref rho (* i (1+ dim)))))
+          uniforms)))))
+
+(defun map-sampled-basis-states (function state num-samples)
+  "Call FUNCTION on each of NUM-SAMPLES basis states of STATE in turn, which are sampled independently from the distribution of the results of measuring all of the qubits of STATE, as by SAMPLE-BASIS-STATES with random numbers drawn in order.
+
+The samples are taken in batches of at most the larger of 2^16 and a quarter of the number of basis states. That way, the space taken is linear in NUM-SAMPLES, and for a large state no more than a cumulative distribution would take, while the time taken is linear in NUM-SAMPLES and the number of basis states."
+  (let ((batch-size (max (expt 2 16) (floor (expt 2 (num-qubits state)) 4))))
+    (loop :for start :from 0 :below num-samples :by batch-size
+          :do (map nil function
+                   (sample-basis-states state (random-uniforms (min batch-size
+                                                                    (- num-samples start))))))))

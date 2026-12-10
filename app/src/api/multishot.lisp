@@ -48,6 +48,74 @@
            addresses)
   results)
 
+(defun terminal-measurements-start (code)
+  "If the program CODE consists of instructions whose effects are deterministic, followed only by MEASURE and MEASURE-discard instructions (and possibly a final HALT), then return the position of the first of those measurements, or the end of the program if there are none. Otherwise, return NIL."
+  (let* ((end (if (and (plusp (length code))
+                       (typep (aref code (1- (length code))) 'quil:halt))
+                  (1- (length code))
+                  (length code)))
+         (start (or (position-if (lambda (isn) (typep isn 'quil:measurement)) code :end end)
+                    end)))
+    (and (loop :for k :below start
+               :always (typep (aref code k) '(or quil:gate-application
+                                                 quil:unary-classical-instruction
+                                                 quil:binary-classical-instruction
+                                                 quil:trinary-classical-instruction
+                                                 quil:pragma
+                                                 quil:no-operation
+                                                 quil:reset)))
+         (loop :for k :from start :below end
+               :always (typep (aref code k) '(or quil:measure quil:measure-discard)))
+         start)))
+
+(defun multishot-sampling-start (simulation-method qvm gate-noise measurement-noise)
+  "If SAMPLE-MULTISHOT can run the trials of the program loaded into the QVM, return the position of the terminal measurements of the program, as TERMINAL-MEASUREMENTS-START does. Otherwise, return NIL.
+
+It can if the QVM evolves and measures a pure state without noise, and the state isn't shared with other requests."
+  (and (eq simulation-method 'pure-state)
+       (null gate-noise)
+       (null measurement-noise)
+       (null **persistent-wavefunction**)
+       (eq (class-of qvm) (find-class 'qvm:pure-state-qvm))
+       (zerop (hash-table-count (qvm::superoperator-definitions qvm)))
+       (terminal-measurements-start (qvm::program qvm))))
+
+(defun sample-multishot (qvm start addresses num-trials results)
+  "Run NUM-TRIALS trials of the program loaded into the QVM, whose instructions before the position START are deterministic and are followed only by measurements, and collect the memory ADDRESSES of each into RESULTS.
+
+The instructions before START are run once, and the results of the measurements of each trial are sampled from the state that they leave."
+  (let* ((code (qvm::program qvm))
+         (measurements (loop :for k :from start :below (length code)
+                             :for isn := (aref code k)
+                             :when (typep isn 'quil:measure)
+                               :collect isn)))
+    (setf (qvm::program qvm) (subseq code 0 start))
+    (qvm:run qvm)
+    (let* (;; Every trial starts with the memory that the deterministic
+           ;; instructions leave, which only the measurements change.
+           (memories (remove-duplicates
+                      (loop :for m :in measurements
+                            :for view := (gethash (quil:memory-ref-name (quil:measure-address m))
+                                                  (qvm::classical-memories qvm))
+                            :when view
+                              :collect (qvm::memory-view-root-classical-memory view))))
+           (contents (mapcar (lambda (memory)
+                               (coerce (qvm::slurp-memory memory) 'simple-vector))
+                             memories)))
+      (flet ((run-trial (outcome)
+               (qvm:check-deadline)
+               (loop :for memory :in memories
+                     :for octets :in contents
+                     :do (qvm::barf-memory octets (qvm::memory-pointer memory)))
+               (dolist (m measurements)
+                 (setf (qvm::dereference-mref qvm (quil:measure-address m))
+                       (ldb (byte 1 (quil:qubit-index (quil:measurement-qubit m))) outcome)))
+               (collect-result-data qvm addresses results)))
+        (if measurements
+            (qvm::map-sampled-basis-states #'run-trial (qvm::state qvm) num-trials)
+            (dotimes (trial num-trials)
+              (run-trial 0)))))))
+
 (defun %perform-multishot (simulation-method quil num-qubits addresses num-trials gate-noise measurement-noise)
   (check-type simulation-method simulation-method)
   (check-type quil quil:parsed-program)
@@ -81,30 +149,34 @@
                                         :size (hash-table-count addresses)))
         timing)
     (qvm:load-program qvm quil :supersede-memory-subsystem t)
-    (format-log "Running experiment with ~D trial~:P on ~A"
-                num-trials
-                (class-name (class-of qvm)))
-    (with-timing (timing)
-      (dotimes (trial num-trials)
-        (qvm:check-deadline)
+    (let ((sampling-start (multishot-sampling-start simulation-method qvm gate-noise measurement-noise)))
+      (format-log "Running experiment with ~D trial~:P on ~A~:[~; by sampling~]"
+                  num-trials
+                  (class-name (class-of qvm))
+                  sampling-start)
+      (with-timing (timing)
+        (if sampling-start
+            (sample-multishot qvm sampling-start addresses num-trials trial-results)
+            (dotimes (trial num-trials)
+              (qvm:check-deadline)
 
-        ;; Reset the program counter.
-        (setf (qvm::pc qvm) 0)
+              ;; Reset the program counter.
+              (setf (qvm::pc qvm) 0)
 
-        ;; Reset the amplitudes, but only if running more than one trial.
-        (unless (= 1 num-trials)
-          ;; Reset the amplitudes.
-          (qvm::reset-quantum-state qvm))
+              ;; Reset the amplitudes, but only if running more than one trial.
+              (unless (= 1 num-trials)
+                ;; Reset the amplitudes.
+                (qvm::reset-quantum-state qvm))
 
-        ;; Every trial starts with fresh classical memory, so that a
-        ;; trial can't observe values written by the previous one.
-        (qvm::reset-classical-memory qvm)
+              ;; Every trial starts with fresh classical memory, so that a
+              ;; trial can't observe values written by the previous one.
+              (qvm::reset-classical-memory qvm)
 
-        ;; Run the program.
-        (qvm:run qvm)
+              ;; Run the program.
+              (qvm:run qvm)
 
-        ;; Collect all of the memory that the user requests.
-        (collect-result-data qvm addresses trial-results)))
+              ;; Collect all of the memory that the user requests.
+              (collect-result-data qvm addresses trial-results)))))
 
     (format-log "Finished in ~D ms" timing)
     ;; We collected everything in reverse. So, reverse that.

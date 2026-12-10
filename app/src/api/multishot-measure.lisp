@@ -32,6 +32,49 @@
     (loop :for q :in qubits
           :collect (if (eql q ':unused-qubit) 0 (nth q bits)))))
 
+(defun sample-measurements (qvm qubits num-trials)
+  "Return a list of the bits recorded by NUM-TRIALS trials, each of which measures the QUBITS of the QVM in its present state as PARALLEL-MEASURE does.
+
+The trials sample basis states from the probability distribution of the state. If the state is a persistent wavefunction, then it's left as the last trial that measured it leaves it, which is how PARALLEL-MEASURE leaves it, even if the trials are cut short."
+  (let* ((measured (remove-duplicates (remove ':unused-qubit qubits)))
+         ;; Where the bit of each of the QUBITS is in BITS.
+         (positions (mapcar (lambda (q) (position q measured)) qubits))
+         (bits (make-array (length measured)))
+         (state (qvm::state qvm))
+         (results '())
+         ;; The number of trials that have measured the state, and the
+         ;; basis state that the last of them measured.
+         (measurements 0)
+         (outcome 0))
+    (flet ((trial (sample)
+             (qvm:check-deadline)
+             (setf outcome sample)
+             (incf measurements)
+             (loop :for q :in measured
+                   :for k :from 0
+                   :do (setf (svref bits k)
+                             (qvm::perturb-measured-bit qvm q (ldb (byte 1 q) outcome))))
+             (push (loop :for k :in positions
+                         :collect (if k (svref bits k) 0))
+                   results)))
+      (unwind-protect
+           (if measured
+               (qvm::map-sampled-basis-states #'trial state num-trials)
+               (dotimes (i num-trials)
+                 (trial 0)))
+        (when (and **persistent-wavefunction** measured (plusp measurements))
+          (cond
+            ;; MEASURE-ALL collapses a pure state to the basis state
+            ;; that it measures.
+            ((and (typep state 'qvm:pure-state)
+                  (= (qvm:number-of-qubits qvm) (length measured)))
+             (qvm::collapse-to-basis-state (qvm::amplitudes qvm) outcome))
+            (t
+             (qvm::force-measurements outcome
+                                      (reduce #'logior measured :key (lambda (q) (ash 1 q)))
+                                      state))))))
+    (nreverse results)))
+
 (defgeneric perform-multishot-measure (simulation-method quil num-qubits qubits num-trials relabeling)
   (:method (simulation-method quil num-qubits qubits num-trials relabeling)
     (api-method-not-implemented-error 'perform-multishot-measure)))
@@ -85,23 +128,8 @@
     (with-timing (timing)
       (qvm:run qvm))
     (format-log "Finished state computation in ~D ms." timing)
-    (format-log "Copying state.")
-    (let ((prepared-wf
-            (with-timing (timing)
-              (qvm:copy-wavefunction (qvm::amplitudes qvm))))
-          (first-time t))
-      (format-log "Copied prepared state in ~D ms." timing)
-      (flet ((reload (qvm)
-               (unless first-time
-                 (qvm:copy-wavefunction prepared-wf (qvm::amplitudes qvm)))
-               (setf first-time nil)))
-        ;; Do the parallel measurements
-        (format-log "Doing ~D ~D-qubit measurements." num-trials (length qubits))
-        (prog1
-            (with-timing (timing)
-              (loop :repeat num-trials
-                    :collect (progn
-                               (qvm:check-deadline)
-                               (reload qvm)
-                               (parallel-measure qvm qubits))))
-          (format-log "Done measuring in ~D ms." timing))))))
+    (format-log "Doing ~D ~D-qubit measurements." num-trials (length qubits))
+    (prog1
+        (with-timing (timing)
+          (sample-measurements qvm qubits num-trials))
+      (format-log "Done measuring in ~D ms." timing))))

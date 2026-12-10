@@ -124,6 +124,174 @@ MEASURE 0 ro[0]"))
             (expected `((1) (1) (1) (1) (1))))
         (is (equalp (gethash "ro" answer) expected))))))
 
+(defun frequency (predicate list)
+  "The fraction of the elements of LIST that satisfy PREDICATE."
+  (/ (count-if predicate list) (length list)))
+
+(deftest test-multishot-sampling-stores-results ()
+  "The results of terminal measurements, which are sampled from one run of a program, are stored as running the program stores them."
+  (let ((quil (quil:safely-parse-quil "DECLARE ro BIT[4]
+DECLARE alias BIT[2] SHARING ro OFFSET 2 BIT
+DECLARE int INTEGER[2]
+DECLARE theta REAL
+MOVE theta 0.5
+MOVE int[0] 7
+X 0
+RZ(theta) 1
+X 3
+MEASURE 0 ro[2]
+MEASURE 1 alias[0]
+MEASURE 3 alias[1]
+MEASURE 1 ro[3]
+MEASURE 3 int[1]
+MEASURE 0 ro[0]
+MEASURE 2
+HALT"))
+        (addresses (alexandria:plist-hash-table (list "ro" t "int" t "theta" '(0)) :test 'equal)))
+    (is (qvm-app::multishot-sampling-start 'qvm-app::pure-state
+                                           (let ((qvm (qvm:make-qvm 4)))
+                                             (qvm:load-program qvm quil)
+                                             qvm)
+                                           nil nil))
+    ;; The density-matrix method runs every trial.
+    (dolist (simulation-method '(qvm-app::pure-state qvm-app::full-density-matrix))
+      (let ((answer (mute (qvm-app::perform-multishot simulation-method quil 4 addresses 3))))
+        (is (equalp '((1 0 0 0) (1 0 0 0) (1 0 0 0)) (gethash "ro" answer)))
+        (is (equalp '((7 1) (7 1) (7 1)) (gethash "int" answer)))
+        (is (equalp '((0.5d0) (0.5d0) (0.5d0)) (gethash "theta" answer)))))))
+
+(deftest test-multishot-sampling-statistics ()
+  "The results of terminal measurements are distributed as the results of running a program."
+  (let ((quil (quil:safely-parse-quil "DECLARE ro BIT[3]
+DECLARE theta REAL
+MOVE theta 1.2
+RY(theta) 0
+CNOT 0 2
+X 1
+MEASURE 2 ro[0]
+MEASURE 1 ro[1]
+MEASURE 0 ro[2]"))
+        (addresses (alexandria:plist-hash-table (list "ro" t) :test 'equal)))
+    (dolist (simulation-method '(qvm-app::pure-state qvm-app::full-density-matrix))
+      (let ((results (gethash "ro" (qvm:with-random-state ((qvm:seeded-random-state 1))
+                                     (mute (qvm-app::perform-multishot simulation-method quil 3 addresses 5000))))))
+        (is (every (lambda (bits) (and (= 1 (second bits)) (= (first bits) (third bits)))) results))
+        (is (< (abs (- (expt (sin 0.6d0) 2) (frequency (lambda (bits) (= 1 (first bits))) results)))
+               0.03)))))
+  ;; Measurements that aren't at the end of a program aren't sampled
+  ;; from its final state.
+  (let ((results (gethash "ro" (mute (qvm-app::perform-multishot
+                                      'qvm-app::pure-state
+                                      (quil:safely-parse-quil "DECLARE ro BIT[2]
+H 0
+MEASURE 0 ro[0]
+H 0
+MEASURE 0 ro[1]")
+                                      1
+                                      (alexandria:plist-hash-table (list "ro" t) :test 'equal)
+                                      200)))))
+    (is (< 0 (frequency (lambda (bits) (/= (first bits) (second bits))) results) 1))))
+
+(deftest test-multishot-sampling-eligibility ()
+  "Only programs whose measurements are all at the end, and whose other instructions are deterministic, are run once to sample their trials."
+  (flet ((sampling-start (program &key gate-noise)
+           (let* ((quil (quil:safely-parse-quil program))
+                  (qvm (mute (qvm-app::make-appropriate-qvm 'qvm-app::pure-state quil 2 gate-noise nil))))
+             (qvm:load-program qvm quil)
+             (qvm-app::multishot-sampling-start 'qvm-app::pure-state qvm gate-noise nil))))
+    (is (eql 1 (sampling-start "H 0; MEASURE 0")))
+    (is (eql 2 (sampling-start "DECLARE ro BIT; DECLARE theta REAL; MOVE theta 1.0; RX(theta) 0; MEASURE 0 ro; MEASURE 1; HALT")))
+    (is (eql 2 (sampling-start "DECLARE ro BIT; NOT ro; RESET; HALT")))
+    (is (null (sampling-start "H 0; MEASURE 0; H 0; MEASURE 0")))
+    (is (null (sampling-start "DECLARE ro BIT; H 0; MEASURE 0 ro; NOT ro")))
+    (is (null (sampling-start "H 0; RESET 0; MEASURE 0")))
+    (is (null (sampling-start "DECLARE ro BIT; LABEL @a; H 0; MEASURE 0 ro; JUMP-WHEN @a ro")))
+    (is (null (sampling-start "H 0; HALT; MEASURE 0")))
+    (is (null (sampling-start "H 0; MEASURE 0" :gate-noise '(0.0 0.0 0.0))))
+    (is (null (sampling-start "PRAGMA READOUT-POVM 0 \"(0.9 0.1 0.1 0.9)\"
+H 0
+MEASURE 0")))))
+
+(deftest test-multishot-measure-statistics ()
+  "The measured bits are distributed as the results of measuring the prepared state."
+  (let ((quil (quil:safely-parse-quil "RY(1.2) 0; CNOT 0 2; X 1")))
+    (dolist (simulation-method '(qvm-app::pure-state qvm-app::full-density-matrix))
+      (let ((results (qvm:with-random-state ((qvm:seeded-random-state 1))
+                       (mute (qvm-app::perform-multishot-measure simulation-method quil 3 '(2 1 2 0) 5000 nil)))))
+        (is (every (lambda (bits)
+                     (destructuring-bind (b2 b1 b2* b0) bits
+                       (and (= b2 b2* b0) (= 1 b1))))
+                   results))
+        (is (< (abs (- (expt (sin 0.6d0) 2) (frequency (lambda (bits) (= 1 (first bits))) results)))
+               0.03))))))
+
+(deftest test-multishot-measure-prepares-once ()
+  "The measured bits of every trial come from the same prepared state, even if preparing it is random."
+  (let ((quil (quil:safely-parse-quil "PRAGMA ADD-KRAUS I 0 \"(0.7071067811865476 0.0 0.0 0.7071067811865476)\"
+PRAGMA ADD-KRAUS I 0 \"(0.0 0.7071067811865476 0.7071067811865476 0.0)\"
+I 0")))
+    (dotimes (i 10)
+      (let ((results (mute (qvm-app::perform-multishot-measure 'qvm-app::pure-state quil 1 '(0) 20 nil))))
+        (is (every (lambda (bits) (equal bits (first results))) results))))))
+
+(defun zero-wavefunction (num-qubits)
+  "Return a wavefunction of NUM-QUBITS qubits in the state |0...0>."
+  (let ((wavefunction (qvm::make-lisp-cflonum-vector (expt 2 num-qubits))))
+    (setf (aref wavefunction 0) (qvm:cflonum 1))
+    wavefunction))
+
+(deftest test-multishot-measure-collapses-persistent-state ()
+  "Measuring a persistent wavefunction leaves it as the last trial's measurements leave it."
+  (let ((persistent-wavefunction qvm-app::**persistent-wavefunction**))
+    (unwind-protect
+         (progn
+           ;; Measuring some qubits collapses them only.
+           (setf qvm-app::**persistent-wavefunction** (zero-wavefunction 3))
+           (let* ((results (mute (qvm-app::perform-multishot-measure
+                                  'qvm-app::pure-state
+                                  (quil:safely-parse-quil "H 0; H 1; H 2")
+                                  3 '(2 0) 10 nil)))
+                  (wavefunction qvm-app::**persistent-wavefunction**)
+                  (last (car (last results))))
+             (is (quil::double= (first last) (qvm::wavefunction-excited-state-probability wavefunction 2)))
+             (is (quil::double= 0.5d0 (qvm::wavefunction-excited-state-probability wavefunction 1)))
+             (is (quil::double= (second last) (qvm::wavefunction-excited-state-probability wavefunction 0))))
+           ;; Measuring all of them leaves a basis state.
+           (setf qvm-app::**persistent-wavefunction** (zero-wavefunction 2))
+           (let* ((results (mute (qvm-app::perform-multishot-measure
+                                  'qvm-app::pure-state
+                                  (quil:safely-parse-quil "H 0; H 1; S 1")
+                                  2 '(1 0) 10 nil)))
+                  (last (car (last results))))
+             (is (= 1 (aref qvm-app::**persistent-wavefunction** (+ (* 2 (first last)) (second last)))))))
+      (setf qvm-app::**persistent-wavefunction** persistent-wavefunction))))
+
+(deftest test-multishot-measure-collapses-persistent-state-when-cut-short ()
+  "If the trials are cut short, as by the deadline of a request, a persistent wavefunction is left as the last trial that measured it leaves it."
+  (let ((persistent-wavefunction qvm-app::**persistent-wavefunction**)
+        (perturb-measured-bit #'qvm::perturb-measured-bit)
+        (readouts 0))
+    (unwind-protect
+         (progn
+           (setf qvm-app::**persistent-wavefunction** (zero-wavefunction 3))
+           ;; Run out of time while reading out the fifth trial.
+           (with-mocked-function-definitions
+               ((qvm::perturb-measured-bit (lambda (qvm qubit bit)
+                                            (when (= 10 (incf readouts))
+                                              (error 'qvm:deadline-exceeded))
+                                            (funcall perturb-measured-bit qvm qubit bit))))
+             (signals qvm:deadline-exceeded
+               (mute (qvm-app::perform-multishot-measure 'qvm-app::pure-state
+                                                         (quil:safely-parse-quil "H 0; H 1; H 2")
+                                                         3 '(0 2) 100 nil))))
+           (let ((wavefunction qvm-app::**persistent-wavefunction**))
+             (is (member (qvm::wavefunction-excited-state-probability wavefunction 0) '(0 1)
+                         :test #'quil::double=))
+             (is (quil::double= 0.5d0 (qvm::wavefunction-excited-state-probability wavefunction 1)))
+             (is (member (qvm::wavefunction-excited-state-probability wavefunction 2) '(0 1)
+                         :test #'quil::double=))))
+      (setf qvm-app::**persistent-wavefunction** persistent-wavefunction))))
+
 
 (deftest test-expectation-hadamard-plus ()
   (dolist (simulation-method '(qvm-app::pure-state qvm-app::full-density-matrix))
