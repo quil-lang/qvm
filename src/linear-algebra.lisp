@@ -244,6 +244,78 @@ The function will just return NIL, and modify the contents of RESULT."
     ((kraus-list list)
      (mapcar #'superoperator-to-component-matrices list))))
 
+(defun same-kraus-matrices-p (matrices operators)
+  "Do the current MAGICL MATRICES match the native operator snapshots in OPERATORS?"
+  (and (= (length matrices) (length operators))
+       (loop :for m :in matrices
+             :for op :of-type quantum-operator :in operators
+             :for d := (array-dimension op 0)
+             :always (and (typep m 'magicl:matrix)
+                          (= d (magicl:nrows m) (magicl:ncols m))
+                          (loop :for i :below d
+                                :always (loop :for j :below d
+                                              :always (= (aref op i j)
+                                                         (magicl:tref m i j))))))))
+
+(defun cached-kraus-data (cache key matrices build)
+  "Return the action for MATRICES under KEY in a state's private CACHE.
+If a parameter or a matrix has changed, call BUILD on fresh native copies."
+  (let ((entry (gethash key cache)))
+    (cond
+      ((and entry (same-kraus-matrices-p matrices (car entry))) (cdr entry))
+      (t
+       (let* ((ops (mapcar #'magicl-matrix-to-quantum-operator matrices))
+              (value (funcall build ops)))
+         (setf (gethash key cache) (cons ops value))
+         value)))))
+
+(defun kraus-gate-matrix (gate parameters)
+  "Resolve GATE with its numeric PARAMETERS, checking the arity of static gates."
+  (when (typep gate '(or quil:simple-gate quil:permutation-gate))
+    (assert (null parameters) (parameters) "Parameters don't make sense for simple gates."))
+  (apply #'quil:gate-matrix gate parameters))
+
+(defun density-kraus-matrices (gate parameters dimension)
+  "Return the Kraus matrices for GATE in application order. An empty map acts as the identity of size DIMENSION."
+  (etypecase gate
+    (quil:gate (list (kraus-gate-matrix gate parameters)))
+    (superoperator
+     (adt:match superoperator gate
+       ((single-kraus u) (list (kraus-gate-matrix u parameters)))
+       ((kraus-list ks)
+        (cond
+          ((endp ks) ; An empty Kraus list denotes the identity map.
+           (list (magicl:eye dimension :type '(complex double-float))))
+          (t (loop :for k :in ks :append (density-kraus-matrices k parameters dimension)))))))))
+
+(defun make-density-action (operators)
+  "Prepare OPERATORS for row-major density evolution, keeping their row and column factors separate when that costs less than a single matrix multiply."
+  (let ((d (array-dimension (first operators) 0)))
+    (unless (every (lambda (k) (= d (array-dimension k 0) (array-dimension k 1))) operators)
+      (error "All Kraus operators must have matching dimensions."))
+    (cond
+      ;; Per density element the full matrix costs D² multiplies, versus
+      ;; 2D for each Kraus pair. Prefer the 2q/3q kernels on a tie, and
+      ;; never materialize the 16^k entries of a wider supermatrix.
+      ((or (> d 8) (and (>= d 4) (<= (* 2 (length operators)) d)))
+       (loop :for op :of-type quantum-operator :in operators
+             :for conjugate := (make-matrix d)
+             :do (dotimes (i (array-total-size op))
+                   (setf (row-major-aref conjugate i) (conjugate (row-major-aref op i))))
+             :collect (cons op conjugate)))
+      (t
+       (let ((result (make-matrix (* d d))))
+         ;; Row-major vectorization: vec(K rho K†) = (K ⊗ K*) vec(rho).
+         (dolist (k operators result)
+           (declare (type quantum-operator k))
+           (dotimes (i d)
+             (dotimes (j d)
+               (let ((kij (aref k i j)))
+                 (dotimes (u d)
+                   (dotimes (v d)
+                     (incf (aref result (+ (* i d) u) (+ (* j d) v))
+                           (* kij (conjugate (aref k u v)))))))))))))))
+
 (defgeneric conjugate-entrywise (gate)
   (:documentation "Construct a new gate from GATE with corresponding matrix entries conjugated.")
   (:method ((gate quil:simple-gate))
