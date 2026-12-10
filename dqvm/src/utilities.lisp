@@ -9,11 +9,6 @@
 (defun error-missing-initform (symbol)
   (error "You must specify ~S." symbol))
 
-(defun instruction->string (instruction)
-  "Return string representation of INSTRUCTION."
-  (with-output-to-string (stream)
-    (quil:print-instruction instruction stream)))
-
 (defun get-maximum-arity (instructions)
   "Return the maximum arity of an array of INSTRUCTIONS."
   (loop :for instruction :across instructions

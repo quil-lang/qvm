@@ -11,7 +11,7 @@ with the same MPI compiler. From this directory:
 
 ```sh
 ./scripts/build-dqvm2-sbcl
-printf 'X 0\nCNOT 0 1\n' > bell.quil
+printf 'H 0\nCNOT 0 1\n' > bell.quil
 mpiexec -n 2 ./dqvm bell.quil
 ```
 
@@ -44,6 +44,12 @@ order; loading does not require the original block size or rank count.
 A size mismatch is reported after all ranks close the file. An unexpected
 failure on one rank during transfer aborts the MPI job: other ranks may
 already be waiting in a different collective.
+
+The machine keeps its qubit layout between gates. Gates local to a rank need
+no MPI transfers. For nonlocal gates, `:blocks-per-chunk` (default 65536)
+limits the reusable index workspace, shared by all peers; decrease it to trade
+more exchange rounds for less memory. Checkpoint I/O uses contiguous rank
+extents rather than issuing a file operation per amplitude.
 
 ## History
 

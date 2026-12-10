@@ -22,20 +22,22 @@
                     (map '(simple-array qvm:cflonum (*)) #'qvm:cflonum storage)))))
     (let* ((m (magicl:ncols matrix))
            (n (/ (- end-offset start-offset) m))
-           (pos (* start-offset qvm::+octets-per-cflonum+))
-           (ptr-x (static-vector-pointer input-array :offset pos))
-           (ptr-y (static-vector-pointer output-array :offset pos)))
+           (trans (ecase (magicl:layout matrix) (:column-major "N") (:row-major "T"))))
 
       (cffi:with-foreign-objects ((ptr-m :int32)
                                   (ptr-n :int32)
                                   (alpha +foreign-flonum+ 2)
                                   (beta +foreign-flonum+ 2))
         (setf (cffi:mem-ref ptr-m :int32) m
-              (cffi:mem-ref ptr-n :int32) n
               (cffi:mem-aref alpha +foreign-flonum+ 0) (qvm:flonum 1)
               (cffi:mem-aref alpha +foreign-flonum+ 1) (qvm:flonum 0)
               (cffi:mem-aref beta +foreign-flonum+ 0) (qvm:flonum 0)
               (cffi:mem-aref beta +foreign-flonum+ 1) (qvm:flonum 0))
 
-        (funcall +gemm+ (ecase (magicl:layout matrix) (:column-major "N") (:row-major "T"))
-                 "N" ptr-m ptr-n ptr-m alpha ptr-a ptr-m ptr-x ptr-m beta ptr-y ptr-m)))))
+        ;; BLAS dimensions are signed ints, even with 64-bit addresses.
+        (loop for column from 0 below n by #x7fffffff
+              for pos = (* (+ start-offset (* column m)) qvm::+octets-per-cflonum+)
+              do (setf (cffi:mem-ref ptr-n :int32) (min (- n column) #x7fffffff))
+                 (funcall +gemm+ trans "N" ptr-m ptr-n ptr-m alpha ptr-a ptr-m
+                          (static-vector-pointer input-array :offset pos) ptr-m beta
+                          (static-vector-pointer output-array :offset pos) ptr-m))))))

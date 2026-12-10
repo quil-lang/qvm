@@ -20,16 +20,24 @@
     :accessor scratch
     :initarg :scratch
     :type (or null (simple-array qvm:cflonum (*)))
-    :documentation "Temporary memory."))
+    :documentation "Temporary memory.")
+   (blocks-per-chunk
+    :reader blocks-per-chunk
+    :initarg :blocks-per-chunk
+    :initform *default-blocks-per-chunk*
+    :type (integer 1))
+   (workspace :accessor workspace :initform nil))
 
   (:default-initargs
    :amplitudes nil
    :scratch nil)
   (:documentation "A distributed implementation of the Quantum Abstract Machine. A DQVM object keeps track of data owned by a single MPI rank."))
 
-(defun make-distributed-qvm (&rest rest)
+(defun make-distributed-qvm (&rest args &key (blocks-per-chunk *default-blocks-per-chunk*) &allow-other-keys)
   "Convenience function to instantiate DISTRIBUTED-QVM objects."
-  (make-instance 'distributed-qvm :addresses (apply #'make-addresses rest)))
+  (check-type blocks-per-chunk (integer 1))
+  (make-instance 'distributed-qvm :blocks-per-chunk blocks-per-chunk
+                 :addresses (apply #'make-addresses (alexandria:remove-from-plist args ':blocks-per-chunk))))
 
 (defmethod initialize-instance :after ((qvm distributed-qvm) &rest initargs)
   (declare (ignore initargs))
@@ -74,27 +82,38 @@
       (format stream "~@{~S ~S~^ ~}" :addresses (addresses qvm)
                                      :amplitudes (amplitudes qvm)))))
 
-(defun qubit-permutation (instruction)
-  "Return an association list representing the qubits we must transpose to execute INSTRUCTION."
-  (check-type instruction quil:instruction)
+(defun gate-permutation (qubits)
+  ;; The final argument is the least significant bit of the gate matrix.
+  (make-permutation (loop for i from 0 for q in (reverse qubits)
+                          unless (= i q) collect (cons i q))))
 
-  (loop :with transpositions := nil
-        :for i :from 0
-        ;; We reverse the arguments of INSTRUCTION to account for the
-        ;; ordering of the standard gates.
-        :for qubit :in (reverse (quil:application-arguments instruction))
-        :unless (= i (quil:qubit-index qubit)) :do
-          (pushnew (cons i (quil:qubit-index qubit)) transpositions)
-        :finally (return (make-permutation transpositions))))
+(defun qubit-permutation (instruction)
+  (gate-permutation (mapcar #'quil:qubit-index (quil:application-arguments instruction))))
 
 (defun transfer-amplitudes (fh qvm output)
   (let* ((addresses (addresses qvm))
+         (block (block-size addresses))
+         (regular (* block (blocks-per-process addresses)))
          (width qvm::+octets-per-cflonum+)
-         (writep (boolean-bit output)))
-    (dotimes (i (number-of-addresses addresses))
-      (check-mpi (dqvm-file-transfer fh writep (* width (get-address-by-offset addresses i))
-                                     (static-vector-pointer (amplitudes qvm) :offset (* width i))
-                                     width)))))
+         (writep (boolean-bit output))
+         (buffer (cond ((and output (not (is-identity-permutation-p (permutation addresses))))
+                        (redistribute-to-scratch qvm (inverse-permutation (permutation addresses))))
+                       (t (amplitudes qvm)))))
+    (flet ((extent (file-start local-start count max-count)
+             ;; MPI counts bytes with an int. All ranks, including empty
+             ;; tail ranks, must issue the same sequence of collectives.
+             (let ((limit (floor #x7fffffff width)))
+               (loop for i from 0 below max-count by limit
+                     for n = (min limit (max 0 (- count i)))
+                     do (check-mpi
+                         (dqvm-file-transfer fh writep (* width (+ file-start i))
+                                             (static-vector-pointer buffer
+                                              :offset (if (zerop n) 0 (* width (+ local-start i))))
+                                             (* width n)))))))
+      (extent (* (rank qvm) regular) 0 regular regular)
+      (when (plusp (remainder-blocks addresses))
+        (extent (+ (* (number-of-processes qvm) regular) (* (rank qvm) block))
+                regular (- (length buffer) regular) block)))))
 
 (defun transfer-wavefunction (qvm filename output)
   (let ((bytes (* qvm::+octets-per-cflonum+ (number-of-addresses (global-addresses (addresses qvm))))))
@@ -107,6 +126,7 @@
       ;; All ranks rejected the size and closed the file, so callers can
       ;; handle this input error without abandoning an outstanding collective.
       (error "Wavefunction file ~S does not match the expected size (~D bytes)." filename bytes)))
+  (unless output (update-permutation nil (addresses qvm)))
   qvm)
 
 (defmethod save-wavefunction ((qvm distributed-qvm) filename)

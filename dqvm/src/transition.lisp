@@ -6,7 +6,7 @@
 (in-package #:dqvm2)
 
 (defmethod transition ((qvm distributed-qvm) (instr quil:gate-application))
-  (format-log :debug "Evaluating instruction ~A" (instruction->string instr))
+  (format-log ':debug "Evaluating instruction ~/cl-quil.frontend:instruction-fmt/" instr)
 
   (apply-distributed-gate qvm instr)
 
