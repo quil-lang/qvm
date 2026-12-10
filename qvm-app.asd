@@ -39,6 +39,8 @@
                #:cl-syslog
                ;; HTTP requests for version info
                #:drakma
+               ;; Streams of characters encoded as octets
+               #:flexi-streams
                ;; Portable *features*
                #:trivial-features
                ;; Regular expressions

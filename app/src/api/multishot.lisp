@@ -86,6 +86,8 @@
                 (class-name (class-of qvm)))
     (with-timing (timing)
       (dotimes (trial num-trials)
+        (qvm:check-deadline)
+
         ;; Reset the program counter.
         (setf (qvm::pc qvm) 0)
 
@@ -99,7 +101,7 @@
         (qvm::reset-classical-memory qvm)
 
         ;; Run the program.
-        (with-timeout (qvm:run qvm))
+        (qvm:run qvm)
 
         ;; Collect all of the memory that the user requests.
         (collect-result-data qvm addresses trial-results)))

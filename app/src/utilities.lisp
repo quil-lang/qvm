@@ -11,14 +11,20 @@
             :while line
             :do (write-line line s)))))
 
-(defmacro with-timeout (&body body)
-  (let ((f (gensym "TIME-LIMITED-BODY-")))
-    `(flet ((,f () ,@body))
-       (declare (dynamic-extent (function ,f)))
-       (if (null *time-limit*)
-           (,f)
-           (bt:with-timeout (*time-limit*)
-             (,f))))))
+(define-condition user-input-error (simple-error)
+  ()
+  (:documentation "An error in a request made to the server, as opposed to an error of the server itself."))
+
+(defun user-input-error (format-control &rest format-arguments)
+  "Signal a USER-INPUT-ERROR."
+  (error 'user-input-error :format-control format-control
+                           :format-arguments format-arguments))
+
+(defun request-deadline ()
+  "The deadline (see QVM:*DEADLINE*) for a request starting now, according to *TIME-LIMIT*, or NIL if there is no time limit."
+  (and *time-limit*
+       (+ (get-internal-real-time)
+          (ceiling (* *time-limit* internal-time-units-per-second)))))
 
 (defmacro with-timing ((var) &body body)
   (let ((start (gensym "START-")))
@@ -32,9 +38,6 @@
     (loop :for byte := (read-byte stream nil nil) :then (read-byte stream nil nil)
           :until (null byte)
           :do (write-char (code-char byte) s))))
-
-(defun keywordify (str)
-  (intern (string-upcase str) :keyword))
 
 (declaim (inline write-64-be))
 (defun write-64-be (byte stream)
@@ -91,16 +94,23 @@
       (format stream "[]")
       (yason:encode list stream)))
 
+(defun error-json (message)
+  "The JSON body of a response reporting the error MESSAGE."
+  (with-output-to-string (s)
+    (yason:encode (alexandria:plist-hash-table
+                   (list "error_type" "qvm_error"
+                         "status" message)
+                   :test 'equal)
+                  s)))
+
 ;;; Functions depending on the server state
 
-(defun session-info ()
-  (if (or (not (boundp 'tbnl:*session*))
-          (null tbnl:*session*))
-      ""
-      (format nil
-              "[~A Session:~D] "
-              (tbnl:session-remote-addr tbnl:*session*)
-              (tbnl:session-id tbnl:*session*))))
+(defun request-info ()
+  "A prefix for log messages identifying the client of the request being handled, if any."
+  (if (and (boundp 'tbnl:*request*)
+           tbnl:*request*)
+      (format nil "[~A] " (tbnl:remote-addr tbnl:*request*))
+      ""))
 
 (global-vars:define-global-var **log-lock** (bt:make-lock "Log Lock"))
 (defmacro with-locked-log (() &body body)
@@ -121,13 +131,13 @@ string followed by optional args (as in FORMAT)."
           *logger*
           ',level-or-fmt-string
           "~A~@?"
-          (session-info)
+          (request-info)
           ,@fmt-string-or-args))
       `(with-locked-log ()
          (cl-syslog:format-log
           *logger*
           ':debug
           "~A~@?"
-          (session-info)
+          (request-info)
           ,level-or-fmt-string
           ,@fmt-string-or-args))))

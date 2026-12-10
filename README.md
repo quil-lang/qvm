@@ -267,6 +267,10 @@ Copyright (c) 2016-2019 Rigetti Computing.
 This is how the [pyQuil](https://github.com/rigetti/pyquil) Python
 library communicates with a QVM.
 
+By default, the server only accepts connections from the local
+machine. Pass `--host 0.0.0.0` to accept connections from anywhere,
+but note that the server doesn't authenticate its clients.
+
 ## Testing
 
 Tests can be run from the `Makefile`

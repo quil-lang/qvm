@@ -57,8 +57,7 @@
                  computation on ~A"
                 (class-name (class-of qvm)))
     (with-timing (timing)
-      (with-timeout
-          (qvm:run qvm)))
+      (qvm:run qvm))
     (format-log "Finished state prep in ~D ms." timing)
     ;; Compute the expectations of the operators.
     (loop :for i :from 1

@@ -152,10 +152,10 @@ We are assuming the CNOTs are dense on an even number of qubits."
      (qvm-benchmarks:run-benchmarks :verbose t))
     ((string-equal type "baseline")
      (let ((q (qvm:make-qvm num-qubits :allocation (funcall **default-allocation** (expt 2 num-qubits)))))
-       (format-log "Computing baseline serial norm timing...")
+       (format-log :info "Computing baseline serial norm timing...")
        (finish-output)
        (tg:gc :full t)
-       (format-log "Baseline serial norm timing: ~D ms" (norm-baseline-timing (qvm::amplitudes q)))))
+       (format-log :info "Baseline serial norm timing: ~D ms" (norm-baseline-timing (qvm::amplitudes q)))))
     (t
      (let ((p (alexandria:eswitch (type :test #'string-equal)
                 ("bell" (bell-program num-qubits))
@@ -169,7 +169,7 @@ We are assuming the CNOTs are dense on an even number of qubits."
            timing)
        (qvm:load-program q p :supersede-memory-subsystem t)
 
-       (format-log "Starting ~S benchmark with ~D qubits...~%" type num-qubits)
+       (format-log :info "Starting ~S benchmark with ~D qubits...~%" type num-qubits)
 
        (tg:gc :full t)
 
@@ -178,4 +178,4 @@ We are assuming the CNOTs are dense on an even number of qubits."
 
        (room)
        (terpri)
-       (format-log "Total time for program run: ~D ms" timing)))))
+       (format-log :info "Total time for program run: ~D ms" timing)))))

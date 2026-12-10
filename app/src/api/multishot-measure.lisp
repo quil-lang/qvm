@@ -72,19 +72,18 @@
   (let ((qvm (make-appropriate-qvm simulation-method quil num-qubits nil nil))
         timing)
     ;; Check that we've asked for sensible qubits.
-    (assert (qubits-in-range-p qvm qubits) ()
-            "The provided qubits ~S to a multishot measure are out ~
-             of range for the given QVM, which only has ~D qubit~:P."
-            qubits
-            (number-of-qubits qvm))
+    (unless (qubits-in-range-p qvm qubits)
+      (user-input-error "The provided qubits ~S to a multishot measure are out ~
+                         of range for the given QVM, which only has ~D qubit~:P."
+                        qubits
+                        (number-of-qubits qvm)))
     ;; Make the initial state.
     (qvm:load-program qvm quil)
     (format-log "Computing ~D-qubit state for multishot/measure on ~A."
                 num-qubits
                 (class-name (class-of qvm)))
     (with-timing (timing)
-      (with-timeout
-          (qvm:run qvm)))
+      (qvm:run qvm))
     (format-log "Finished state computation in ~D ms." timing)
     (format-log "Copying state.")
     (let ((prepared-wf
@@ -102,6 +101,7 @@
             (with-timing (timing)
               (loop :repeat num-trials
                     :collect (progn
+                               (qvm:check-deadline)
                                (reload qvm)
                                (parallel-measure qvm qubits))))
           (format-log "Done measuring in ~D ms." timing))))))

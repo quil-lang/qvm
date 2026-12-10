@@ -150,6 +150,9 @@
   ;; execution.lisp
   (:export
    #:run-program                        ; FUNCTION
+   #:*deadline*                         ; VARIABLE
+   #:deadline-exceeded                  ; CONDITION
+   #:check-deadline                     ; FUNCTION
    )
 
   ;; apply-gate.lisp

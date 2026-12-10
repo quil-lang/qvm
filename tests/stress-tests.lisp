@@ -126,6 +126,23 @@
   #-(or windows (not sbcl))
   (is (member 'qvm::deallocate-all-shared-memories sb-ext:*exit-hooks*)))
 
+(deftest test-posix-shared-memory-is-private ()
+  "Shared memory is only accessible by its owner, and isn't left behind if it can't be mapped."
+  #-linux (skip)
+  #+linux
+  (run-unless-environment-has "DISABLE_SHARED_MEMORY_QVM_TESTS"
+    (let* ((name (shared-memory-test-name "TEST_D" 0))
+           (path (format nil "/dev/shm/~A" name))
+           (shm (qvm::make-posix-shared-memory name 4096)))
+      (unwind-protect
+           (is (string= "600" (string-trim '(#\Newline)
+                                           (uiop:run-program (list "stat" "-c" "%a" path)
+                                                             :output ':string))))
+        (qvm::free-posix-shared-memory shm))
+      ;; No address space is this large.
+      (signals error (qvm::make-posix-shared-memory name (expt 2 60)))
+      (is (null (probe-file path))))))
+
 (declaim (type fixnum **dummy-count**))
 (global-vars:define-global-var **dummy-count** 0)
 

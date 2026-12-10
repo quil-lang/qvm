@@ -32,7 +32,6 @@
     (qvm:load-program qvm quil)
     (format-log "Running experiment on ~A" (class-name (class-of qvm)))
     (with-timing (timing)
-      (with-timeout
-        (qvm:run qvm)))
+      (qvm:run qvm))
     (format-log "Finished in ~D ms" timing)
     qvm))
