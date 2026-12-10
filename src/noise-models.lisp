@@ -155,9 +155,23 @@
 
 (defun make-noise-rule (predicate &rest kraus-maps)
   "Returns a noise rule with the specified PREDICATE and list KRAUS-MAPS."
-  (check-all-kraus-ops kraus-maps)
+  (map nil #'validated-kraus-entry kraus-maps)
   (make-instance 'noise-rule :noise-predicate predicate
                              :operation-elements kraus-maps))
+
+(defun cached-noise-channels (cache site parameters build)
+  "Cache channels generated from PARAMETERS for SITE in the running QVM's private CACHE.
+Keep two configurations per site so that alternating gate and measurement
+noise needn't be rebuilt, without retaining a history of calibrations."
+  (let* ((entries (gethash site cache))
+         (entry (assoc parameters entries :test #'equal)))
+    (cond
+      (entry (cdr entry))
+      (t
+       (let* ((value (funcall build))
+              (new-entry (cons parameters value)))
+         (setf (gethash site cache) (if entries (list new-entry (first entries)) (list new-entry)))
+         value)))))
 
 
 ;;; A NOISE-MODEL consists of a set of NOISE-RULES and READOUT-POVMS.

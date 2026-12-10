@@ -168,11 +168,9 @@
                         (apply-factor factor rho)
                         (add-into rho sum))))))))))
 
-(defun %evolve-density-matrix-with-superoperator (gate state qubits &rest parameters)
-  "Apply GATE, a Quil gate or superoperator, to the row-major density matrix in STATE on QUBITS (in Quil argument order)."
-  (let* ((rows (mapcar (alexandria:curry #'+ (num-qubits state)) qubits))
-         (matrices (density-kraus-matrices gate parameters (ash 1 (length qubits))))
-         (action (cached-kraus-data (state-kraus-cache state) gate matrices #'make-density-action)))
+(defun apply-density-action (action state qubits)
+  "Apply a prepared supermatrix or list of Kraus pairs to STATE on QUBITS in Quil argument order."
+  (let ((rows (mapcar (alexandria:curry #'+ (num-qubits state)) qubits)))
     (etypecase action
       (quantum-operator
        (apply-matrix-operator action (state-elements state)
@@ -180,10 +178,83 @@
       (list (apply-factored-density-action action state qubits rows))))
   state)
 
-(defun convert-to-kraus-list (kraus-ops)
-  "Converts a list of magicl matrices KRAUS-OPS to a SUPEROPERATOR KRAUS-LIST, which is a list of SINGLE-KRAUS."
-  (check-kraus-ops kraus-ops)
-  (kraus-list (mapcar #'ensure-superoperator kraus-ops)))
+(defun %evolve-density-matrix-with-superoperator (gate state qubits &rest parameters)
+  "Apply GATE, a Quil gate or superoperator, to the row-major density matrix in STATE on QUBITS."
+  (let ((matrices (density-kraus-matrices gate parameters (ash 1 (length qubits)))))
+    (apply-density-action (cached-kraus-data (state-kraus-cache state) gate matrices #'make-density-action)
+                          state qubits)))
+
+(global-vars:define-global-var **validation-cache-directory**
+    (tg:make-weak-hash-table :test 'eq :weakness ':key))
+(global-vars:define-global-var **validation-cache-directory-lock**
+    (bt:make-lock "Kraus cache registration"))
+
+(defun thread-validation-cache ()
+  "Return this thread's cache for definitions made before there is a QVM state.
+State-owned cache hits do not consult this directory. Its keys, and the keys
+of each thread's cache, are weak."
+  (let ((thread (bt:current-thread)))
+    #+sb-thread
+    (let ((directory **validation-cache-directory**))
+      (sb-thread:barrier (:read))
+      (alexandria:when-let ((cache (gethash thread directory)))
+        (return-from thread-validation-cache cache)))
+    (bt:with-lock-held (**validation-cache-directory-lock**)
+      (or (gethash thread **validation-cache-directory**)
+          (let ((directory (tg:make-weak-hash-table :test 'eq :weakness ':key))
+                (cache (tg:make-weak-hash-table :test 'eq :weakness ':key)))
+            ;; Published directories are immutable. Registration copies only
+            ;; the directory of live threads, not their channel entries.
+            (maphash (lambda (k v) (setf (gethash k directory) v)) **validation-cache-directory**)
+            (setf (gethash thread directory) cache)
+            #+sb-thread (sb-thread:barrier (:write))
+            (setf **validation-cache-directory** directory)
+            cache)))))
+
+(defun validated-kraus-entry (matrices &optional state)
+  "Validate MATRICES without constructing Quil gates. Return a cache entry whose CAR is an immutable snapshot. The CDR is filled only when a caller needs the gate."
+  (let* ((cache (if state (state-validation-cache state) (thread-validation-cache)))
+         (entry (gethash matrices cache))
+         (snapshot (car entry)))
+    (cond
+      ((and snapshot (every #'eq matrices (kraus-snapshot-sources snapshot))
+            (same-kraus-matrices-p matrices (kraus-snapshot-operators snapshot)))
+       entry)
+      (t
+       (setf (gethash matrices cache)
+             (cons (cond
+                     ;; A rule or an initarg may already have been validated
+                     ;; before STATE existed. Share only its immutable snapshot.
+                     (state (car (validated-kraus-entry matrices)))
+                     (t (check-kraus-ops matrices)
+                        (make-kraus-snapshot (copy-list matrices)
+                                             (mapcar #'magicl-matrix-to-quantum-operator matrices))))
+                   nil))))))
+
+(defun convert-to-kraus-list (matrices &optional state)
+  "Return the superoperator for MATRICES, preparing its action for STATE if supplied. Wrapping the matrices as Quil gates checks their dimensions at conversion time, not when installing a noise rule."
+  (let ((entry (validated-kraus-entry matrices state)))
+    (or (cdr entry)
+        (let* ((snapshot (car entry))
+               (operators (kraus-snapshot-operators snapshot))
+               (components (mapcar #'ensure-superoperator (kraus-snapshot-sources snapshot)))
+               ;; For an unscoped, wide channel wait until application to
+               ;; prepare the action: the caller may need only one kind.
+               (both (and (null state) (<= (array-dimension (first operators) 0) 8))))
+          (setf (cdr entry)
+                (prepared-kraus-list
+                 (make-prepared-channel
+                  snapshot components
+                  (when (or both (typep state 'density-matrix-state)) (make-density-action operators))
+                  (when (or both (typep state 'pure-state)) (prepare-trajectory-action operators)))))))))
+
+(defun current-channel-action (plan state action build)
+  "Use the prepared ACTION while PLAN's source matrices are unchanged. If a retained channel was edited, or prepared for a different state type, build the needed action in STATE's private cache."
+  (let* ((snapshot (prepared-channel-snapshot plan))
+         (matrices (kraus-snapshot-sources snapshot)))
+    (if (and action (same-kraus-matrices-p matrices (kraus-snapshot-operators snapshot)))
+        action
+        (cached-kraus-data (state-kraus-cache state) plan matrices build))))
 
 (defgeneric apply-gate-to-state (gate state qubits &rest parameters)
   (:documentation "Apply a gate GATE to the state STATE on the sub-Hilbert space defined by the NAT-TUPLE of qubit indexes QUBITS. PARAMETERS is a list of numeric parameters passed to a dynamic gate.")
@@ -229,11 +300,20 @@
                 (%evolve-pure-state-stochastically kraus-map 
                                                    state
                                                    qubits))
+               ((prepared-kraus-list plan)
+                (apply-trajectory-action (current-channel-action plan state (prepared-channel-trajectory plan)
+                                                                 #'prepare-trajectory-action)
+                                         state qubits))
                ((single-kraus kraus-operator)
                 (%evolve-pure-state-stochastically kraus-operator state qubits))))
   
   (:method ((gate superoperator) (state density-matrix-state) qubits &rest parameters)
     (adt:match superoperator gate
+      ((prepared-kraus-list plan)
+       (assert (null parameters) (parameters) "Parameters don't make sense for simple gates.")
+       (apply-density-action (current-channel-action plan state (prepared-channel-density plan)
+                                                     #'make-density-action)
+                             state qubits))
       ((kraus-list ks)
        (if (endp ks) state
            (apply #'%evolve-density-matrix-with-superoperator gate state qubits parameters)))

@@ -37,6 +37,9 @@
    (readout-povms
     :initarg :readout-povms
     :accessor readout-povms
+    :initform (make-hash-table))
+   (pauli-channel-cache
+    :reader pauli-channel-cache
     :initform (make-hash-table)))
   (:documentation "A density matrix simulator."))
 
@@ -113,10 +116,8 @@ possible readout errors.
 POVM must be a 4-element list of double-floats."))
 
 (defmethod set-noisy-gate ((qvm density-qvm) gate-name qubits kraus-ops)
-  (check-kraus-ops kraus-ops)
-  ;; Wrap a matrix in a gate in a superoperator...
   (setf (gethash (list gate-name qubits) (noisy-gate-definitions qvm))
-        (kraus-list (mapcar #'ensure-superoperator kraus-ops))))
+        (convert-to-kraus-list kraus-ops (state qvm))))
 
 (defmethod set-readout-povm ((qvm density-qvm) qubit povm)
   (check-povm povm)

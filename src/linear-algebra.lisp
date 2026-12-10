@@ -205,6 +205,18 @@ The function will just return NIL, and modify the contents of RESULT."
 ;;; nondeterministic and tracks only a specific realization of the
 ;;; gate noise in a stochastic process.
 
+(defstruct (kraus-snapshot (:constructor make-kraus-snapshot (sources operators)))
+  "The original matrix objects of a validated Kraus map and independent copies of their values."
+  (sources nil :read-only t)
+  (operators nil :read-only t))
+
+(defstruct (prepared-channel (:constructor make-prepared-channel (snapshot components density trajectory)))
+  "A first-class channel with its component gates and ready-to-apply actions. All fields are immutable so the channel can be shared between QVMs."
+  (snapshot nil :read-only t)
+  (components nil :read-only t)
+  (density nil :read-only t)
+  (trajectory nil :read-only t))
+
 (adt:defdata superoperator
   "Representation of a linear operator on density operators."
   ;; Let ' mean † aka conjugate transpose.
@@ -212,7 +224,8 @@ The function will just return NIL, and modify the contents of RESULT."
   ;; ρ ↦ U ρ U'
   (single-kraus quil:gate)
   ;; ρ ↦ ∑ᵢ Aᵢ ρ Aᵢ'
-  (kraus-list list))
+  (kraus-list list)
+  (prepared-kraus-list prepared-channel))
 
 (defun ensure-superoperator (mat)
   "Converts a magicl matrix MAT into a SINGLE-KRAUS SUPEROPERATOR."
@@ -230,7 +243,9 @@ The function will just return NIL, and modify the contents of RESULT."
     ((single-kraus U)
      (quil:gate-matrix U))
     ((kraus-list list)
-     (mapcar #'superoperator-to-component-matrices list))))
+     (mapcar #'superoperator-to-component-matrices list))
+    ((prepared-kraus-list plan)
+     (copy-list (kraus-snapshot-sources (prepared-channel-snapshot plan))))))
 
 (defun same-kraus-matrices-p (matrices operators)
   "Do the current MAGICL MATRICES match the native operator snapshots in OPERATORS?"
@@ -270,6 +285,9 @@ If a parameter or a matrix has changed, call BUILD on fresh native copies."
     (superoperator
      (adt:match superoperator gate
        ((single-kraus u) (list (kraus-gate-matrix u parameters)))
+       ((prepared-kraus-list plan)
+        (loop :for k :in (prepared-channel-components plan)
+              :append (density-kraus-matrices k parameters dimension)))
        ((kraus-list ks)
         (cond
           ((endp ks) ; An empty Kraus list denotes the identity map.

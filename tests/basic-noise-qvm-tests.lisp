@@ -293,6 +293,22 @@
       (is (double-float= (exp -1d0) (realpart (aref rho 1 1)) 1d-12))
       (is (double-float= (- 1 (exp -1d0)) (realpart (aref rho 0 0)) 1d-12)))))
 
+(deftest test-basic-noise-qvm-recalibration ()
+  (let ((qvm (make-basic-noise-density-qvm 1)))
+    (flet ((population () (realpart (aref (run-on-basic-noise-qvm qvm "X 0") 1 1))))
+      (setf (qvm::qubit-t1 qvm 0) 4)
+      (is (double-float= (exp -.25d0) (population) 1d-12))
+      (reinitialize-instance qvm :avg-gate-time 2)
+      (is (double-float= (exp -.5d0) (population) 1d-12))
+      (setf (qvm::qubit-t1 qvm 0) 2)
+      (is (double-float= (exp -1d0) (population) 1d-12))
+      ;; T2 > 2 T1 is detected when applying the channel, not when
+      ;; installing the individually valid calibration.
+      (setf (qvm::qubit-t2 qvm 0) 5)
+      (signals error (population))
+      (setf (qvm::qubit-t2 qvm 0) 3)
+      (is (double-float= (exp -1d0) (population) 1d-12)))))
+
 (deftest test-basic-noise-qvm-coherence-decay ()
   ;; Coherences decay at the rate 1/T2 and the excited state
   ;; population at the rate 1/T1.
