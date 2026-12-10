@@ -365,12 +365,20 @@ Keys have the form:
 This table may be used by several threads at once. If two threads compile the same function concurrently, either result may be kept.
 ")
 
+(defun apply-matrix-operator-function-key (qubits)
+  "The key of **APPLY-MATRIX-OPERATOR-FUNCTIONS** for the matrix application function for the Hilbert subspace designated by QUBITS (a NAT-TUPLE)."
+  (cons ':gate (coerce qubits 'list)))
+
+(defun projector-operator-function-key (index)
+  "The key of **APPLY-MATRIX-OPERATOR-FUNCTIONS** for the projector function for the qubit INDEX."
+  (list ':measure index))
+
 (defun find-or-make-apply-matrix-operator-function (qubits)
   "Find a matrix application function for the Hilbert subspace designated by QUBITS (a NAT-TUPLE).
 
 This function will compile new ones on-demand."
   (check-type qubits nat-tuple)
-  (let ((key (cons ':gate (coerce qubits 'list))))
+  (let ((key (apply-matrix-operator-function-key qubits)))
     (or (gethash key **apply-matrix-operator-functions**)
         (setf (gethash key **apply-matrix-operator-functions**)
               (compile-lambda
@@ -382,13 +390,12 @@ This function will compile new ones on-demand."
 This function will compile new ones on-demand."
   (check-type qubit quil:qubit)
   (let* ((index (quil:qubit-index qubit))
-         (key (list ':measure index)))
+         (key (projector-operator-function-key index)))
     (or (gethash key **apply-matrix-operator-functions**)
         (setf (gethash key **apply-matrix-operator-functions**)
               (compile-lambda
                (generate-single-qubit-measurement-code index))))))
 
-;; This function gets called at compile-time in apply-gate.lisp.
 (defun warm-apply-matrix-operator-cache (&key (max-qubits 36))
   "Warm up the **APPLY-MATRIX-OPERATOR-FUNCTIONS** cache for Hilbert spaces B_i and B_i (x) B_j for 0 <= i, j <= MAX-QUBITS."
   (check-type max-qubits nat-tuple-cardinality)
@@ -402,6 +409,29 @@ This function will compile new ones on-demand."
       (unless (= p q)
         (find-or-make-apply-matrix-operator-function (nat-tuple p q)))))
   nil)
+
+;; This macro is used in apply-gate.lisp.
+(defmacro precompile-apply-matrix-operator-functions (&optional (max-qubits '*compile-time-operator-cache-limit*))
+  "Expand into code that adds to the **APPLY-MATRIX-OPERATOR-FUNCTIONS** cache the functions that WARM-APPLY-MATRIX-OPERATOR-CACHE would compile for MAX-QUBITS, which is evaluated when the macro is expanded. The functions are compiled along with the code, so that loading it doesn't run the compiler."
+  (let ((max-qubits (eval max-qubits))
+        (installations '()))
+    (check-type max-qubits nat-tuple-cardinality)
+    (flet ((install (key lambda-form)
+             (push `(setf (gethash ',key **apply-matrix-operator-functions**) ,lambda-form)
+                   installations)))
+      (loop :for q :to max-qubits :do
+        (install (apply-matrix-operator-function-key (nat-tuple q))
+                 (generate-gate-application-code (nat-tuple q)))
+        (install (projector-operator-function-key q)
+                 (generate-single-qubit-measurement-code q)))
+      (loop :for p :to max-qubits :do
+        (loop :for q :to max-qubits :do
+          (unless (= p q)
+            (install (apply-matrix-operator-function-key (nat-tuple p q))
+                     (generate-gate-application-code (nat-tuple p q)))))))
+    `(locally (declare #+sbcl (sb-ext:muffle-conditions sb-ext:compiler-note))
+       ,@(nreverse installations)
+       nil)))
 
 (defclass compiled-instruction ()       ; Explicitly do *NOT* subclass
                                         ; from QUIL:INSTRUCTION.
