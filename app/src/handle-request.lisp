@@ -387,14 +387,14 @@ The qubits of a persistent wavefunction are physical, and programs act on them a
                            (mapcar #'parse-quil-string operators)))
               (num-qubits (loop :for p :in (cons state-prep operators)
                                 :maximize (cl-quil:qubits-needed p))))
-         ;; A pure state is copied to apply the operators. For a density
-         ;; matrix, an operator is made into a matrix, which is
-         ;; multiplied by the density matrix, and these matrices are the
-         ;; size of the state.
+         ;; A pure state is copied to apply operators that aren't
+         ;; products of Pauli operators. For a density matrix, such an
+         ;; operator is made into a matrix by simulating it, which takes
+         ;; up to three times the memory of the state.
          (with-memory-reservation ((request-octets state-prep num-qubits
                                                    :copies (ecase *simulation-method*
                                                              (pure-state 1)
-                                                             (full-density-matrix 5))
+                                                             (full-density-matrix 3))
                                                    :values (length operators)))
            (let ((results (perform-expectation *simulation-method* state-prep operators num-qubits
                                                :gate-noise gate-noise

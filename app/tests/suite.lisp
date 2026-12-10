@@ -363,6 +363,83 @@ Y 1"))))
              (is (every (lambda (z) (quil::double= (sqrt 0.5d0) z)) wavefunction))))
       (setf qvm-app::**persistent-wavefunction** persistent-wavefunction))))
 
+(defun operator-matrix (op num-qubits)
+  "The matrix of the operator OP, a program, on NUM-QUBITS qubits, whose columns are the results of applying OP to the basis states."
+  (let* ((dim (expt 2 num-qubits))
+         (matrix (make-array (list dim dim))))
+    (dotimes (j dim matrix)
+      (let* ((qvm (qvm:make-qvm num-qubits))
+             (amplitudes (qvm::amplitudes qvm)))
+        (fill amplitudes (qvm:cflonum 0))
+        (setf (aref amplitudes j) (qvm:cflonum 1))
+        (qvm:load-program qvm op)
+        (qvm:run qvm)
+        (dotimes (i dim)
+          (setf (aref matrix i j) (aref (qvm::amplitudes qvm) i)))))))
+
+(defun linear-algebra-expectation (simulation-method state-prep op num-qubits gate-noise)
+  "The expectation value of the operator OP in the state that STATE-PREP prepares, computed from their matrices."
+  (let ((qvm (mute (qvm-app::make-appropriate-qvm simulation-method state-prep num-qubits gate-noise nil)))
+        (o (operator-matrix op num-qubits))
+        (dim (expt 2 num-qubits)))
+    (qvm:load-program qvm state-prep)
+    (qvm:run qvm)
+    (let ((state (qvm::amplitudes qvm)))
+      (ecase simulation-method
+        ;; <ψ|O|ψ> = Σ_ij conj(ψ_i) O_ij ψ_j
+        (qvm-app::pure-state
+         (loop :for i :below dim
+               :sum (loop :for j :below dim
+                          :sum (* (conjugate (aref state i)) (aref o i j) (aref state j)))))
+        ;; tr(O ρ) = Σ_ij O_ij ρ_ji
+        (qvm-app::full-density-matrix
+         (loop :for i :below dim
+               :sum (loop :for j :below dim
+                          :sum (* (aref o i j) (aref state (+ (* j dim) i))))))))))
+
+(deftest test-expectation-against-linear-algebra ()
+  "Expectation values of Pauli and other observables, on asymmetrically placed and entangled qubits, agree with those computed from the matrices of the observables and of the pure or mixed states."
+  (let ((num-qubits 4)
+        (state-prep (quil:safely-parse-quil
+                     "H 0; CNOT 0 2; RY(0.7) 3; CNOT 3 1; S 2; T 1; RX(1.1) 0; CZ 2 3; PHASE(0.4) 3; Y 1"))
+        (operators (list "Y 2" "X 0; Y 3" "Y 0; Y 3" "Z 1; Y 0; X 2" "Y 0; Y 1; Y 2; Z 3"
+                         "Z 3" "I 1" "" "X 0; X 0" "DAGGER Y 2" "H 1" "CNOT 2 0"
+                         "DEFGATE M:
+    1, i, 0, 0
+    -i, 0, 0, 2
+    0, 0, -1, 0.5*i
+    0, 2, -0.5*i, 0.3
+
+M 2 0")))
+    (loop :for (simulation-method gate-noise threshold) :in '((qvm-app::pure-state nil 1)
+                                                              (qvm-app::pure-state nil 30)
+                                                              (qvm-app::full-density-matrix nil 30)
+                                                              (qvm-app::full-density-matrix (0.1d0 0.05d0 0.02d0) 30))
+          :do (let ((qvm::*qubits-required-for-parallelization* threshold))
+                (loop :for value :in (mute (handler-bind ((warning #'muffle-warning))
+                                             (qvm-app::perform-expectation
+                                              simulation-method
+                                              state-prep
+                                              (mapcar #'quil:safely-parse-quil operators)
+                                              num-qubits
+                                              :gate-noise gate-noise)))
+                      :for op :in operators
+                      :for expected := (linear-algebra-expectation simulation-method
+                                                                   state-prep
+                                                                   (quil:safely-parse-quil op)
+                                                                   num-qubits
+                                                                   gate-noise)
+                      :do (is (< (abs (- value expected)) 1d-10)))))))
+
+(deftest test-expectation-of-pauli-gates-with-parameters ()
+  "Applying a Pauli gate with parameters is an error, in observables too."
+  (dolist (simulation-method '(qvm-app::pure-state qvm-app::full-density-matrix))
+    (signals error
+      (mute (qvm-app::perform-expectation simulation-method
+                                          (quil:safely-parse-quil "H 0")
+                                          (list (quil:safely-parse-quil "X(0.5) 0"))
+                                          1)))))
+
 (define-condition server-started-condition ()
   ()
   (:documentation "A throw-away condition for testing server startup behaviour."))

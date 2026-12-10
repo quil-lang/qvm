@@ -385,7 +385,10 @@ which constructs "Psi". (One may also do state preparation indirectly
 through shared memory mode.)
 
 The "operators" value should be a list of Quil programs, corresponding
-to the operators whose expectations are to be computed.
+to the operators whose expectations are to be computed. An operator
+that only applies the gates I, X, Y and Z, each to a different qubit,
+is a Pauli operator, whose expectation value is computed directly
+from the state, which is much faster than for other operators.
 
 Returns a list of expectation values of the operators.
 .RE
