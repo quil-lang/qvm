@@ -367,9 +367,7 @@ The qubits of a persistent wavefunction are physical, and programs act on them a
            ;; Qubits that the program doesn't use don't need to be
            ;; simulated, since they're measured as 0.
            (let ((num-qubits (cl-quil:qubits-needed quil)))
-             ;; The prepared state is copied.
              (with-memory-reservation ((request-octets quil num-qubits
-                                                       :copies 1
                                                        :values (* num-trials (length qubits))))
                (let ((results (perform-multishot-measure
                                *simulation-method*

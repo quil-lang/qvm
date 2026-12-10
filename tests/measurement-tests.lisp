@@ -305,6 +305,66 @@
   (is (every (lambda (i) (= i 1))
              (qvm::sample-wavefunction-multiple-times (make-vector 4 0 1 0 0) 100))))
 
+(deftest test-sample-basis-states ()
+  "Sampling basis states in one pass over a distribution chooses the basis states that sampling its cumulative distribution function does with the same random numbers."
+  (flet ((check (state cdf)
+           (let ((uniforms (qvm::random-uniforms 1000)))
+             (setf (aref uniforms 0) 0.0d0
+                   (aref uniforms 1) (- 1 double-float-epsilon))
+             (is (every (lambda (sample r)
+                          (= sample (qvm::sample-cumulative-distribution cdf r)))
+                        (qvm::sample-basis-states state uniforms)
+                        uniforms)))))
+    ;; Pure states, with zero and tiny probabilities.
+    (dolist (n '(0 1 3 9))
+      (let ((wf (qvm::make-lisp-cflonum-vector (expt 2 n))))
+        (qvm::randomize-wavefunction wf)
+        (dotimes (i (length wf))
+          (case (mod i 3)
+            (1 (setf (aref wf i) (qvm:cflonum 0)))
+            (2 (setf (aref wf i) (* 1d-10 (aref wf i))))))
+        (check (make-instance 'qvm:pure-state :num-qubits n :amplitudes wf)
+               (qvm::cumulative-distribution-function wf))))
+    (check (make-instance 'qvm:pure-state :num-qubits 2 :amplitudes (make-vector 4))
+           (qvm::cumulative-distribution-function (make-vector 4)))
+    ;; A density matrix with a diagonal entry that rounding has made
+    ;; negative.
+    (let ((probabilities '(0.2d0 0.0d0 -1d-18 0.3d0 1d-12 0.25d0 0.0d0 0.25d0))
+          (state (qvm:make-density-matrix-state 3))
+          (sum 0.0d0))
+      (loop :for p :in probabilities
+            :for i :from 0
+            :do (setf (aref (qvm::state-elements state) (* i 9)) (qvm:cflonum p)))
+      (check state (map '(vector qvm:flonum) (lambda (p) (incf sum (max 0.0d0 p))) probabilities)))))
+
+(deftest test-map-sampled-basis-states ()
+  "Sampling basis states in batches chooses the basis states that sampling a cumulative distribution function does with the same random numbers."
+  (let ((wf (qvm::make-lisp-cflonum-vector 8))
+        (samples '())
+        (num-samples (+ 3 (* 2 (expt 2 16)))))
+    (qvm::randomize-wavefunction wf)
+    (qvm:with-random-state ((qvm:seeded-random-state 31))
+      (qvm::map-sampled-basis-states (lambda (sample) (push sample samples))
+                                     (make-instance 'qvm:pure-state :num-qubits 3 :amplitudes wf)
+                                     num-samples))
+    (is (= num-samples (length samples)))
+    (let ((cdf (qvm::cumulative-distribution-function wf)))
+      (qvm:with-random-state ((qvm:seeded-random-state 31))
+        (is (every (lambda (sample) (= sample (qvm::sample-cumulative-distribution cdf)))
+                   (nreverse samples)))))))
+
+#+sbcl
+(deftest test-sample-basis-states-space ()
+  "Sampling basis states takes no space proportional to the number of basis states."
+  (let ((state (make-instance 'qvm:pure-state :num-qubits 20))
+        (uniforms (qvm::random-uniforms 10)))
+    (qvm::randomize-wavefunction (qvm::amplitudes state))
+    ;; The first call may set up the dispatch of the generic function.
+    (qvm::sample-basis-states state uniforms)
+    (let ((before (sb-ext:get-bytes-consed)))
+      (qvm::sample-basis-states state uniforms)
+      (is (< (- (sb-ext:get-bytes-consed) before) (expt 2 16))))))
+
 (deftest test-parallel-sums-are-reproducible ()
   "Parallel sums don't depend on the order in which workers finish."
   (let* ((n (expt 2 (1+ qvm::*qubits-required-for-parallelization*)))

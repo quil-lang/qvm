@@ -272,6 +272,15 @@ accepted, but precedence is in the order stated.)
 Returns a JSON object whose keys are the requested memory region
 names, and whose values are lists of shot results, where a shot result
 is a list of the requested data for that region.
+
+With the pure-state simulation method, if the program consists of
+gates and classical instructions followed only by measurements, and
+neither the program nor the request asks for noise, then the part
+before the measurements is run once, and the measurements of every
+shot are sampled from the state that it leaves. Otherwise, as always
+with the full-density-matrix simulation method or a persistent
+wavefunction (see "--shared"), the whole program is run for every
+shot.
 .RE
 
 "wavefunction" \- Compute the wavefunction.
