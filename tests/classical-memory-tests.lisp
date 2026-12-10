@@ -348,3 +348,18 @@ PRAGMA CURRENT_REWIRING \"#(0 1 2 5 3 4)\"
     (qvm:load-program q p)
     (qvm:run q)
     (is (= 1 (qvm::memory-ref q "hold-up" 0)))))
+
+(deftest test-unaligned-bit-alias ()
+  "A BIT alias that starts partway through an octet can use all of its bits."
+  (let* ((p (quil:parse-quil "DECLARE mem BIT[16]
+DECLARE al BIT[8] SHARING mem OFFSET 4 BIT
+MOVE al[0] 1
+MOVE al[7] 1"))
+         (q (run-program 1 p)))
+    (is (= 1 (qvm:memory-ref q "mem" 4)))
+    (is (= 1 (qvm:memory-ref q "mem" 11)))
+    (is (= 1 (qvm:memory-ref q "al" 7)))
+    (loop :for i :below 16
+          :unless (member i '(4 11))
+            :do (is (zerop (qvm:memory-ref q "mem" i))))
+    (signals qvm::memory-index-out-of-bounds (qvm:memory-ref q "al" 8))))

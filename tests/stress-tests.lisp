@@ -92,23 +92,31 @@
   (run-unless-environment-has "DISABLE_SHARED_MEMORY_QVM_TESTS"
     (format t "~&    [Test output: ") (finish-output)
     (tg:gc :full t)
-    (loop :with big-qubit-amount := 26
-          ;; This should allocate about
-          ;;
-          ;;     (8 + 8) * 2^26 / 1024^2 = 1 GiB
-          ;;
-          ;; per iteration.
-          :with qvm := nil
-          :for seq :below 16
-          :for name := (shared-memory-test-name "TEST_C" (mod seq 8)) ; make sure we repeat names
-          :do (setf qvm (qvm:make-qvm big-qubit-amount :allocation name))
-              (write-char #\a) (finish-output)
-              (qvm::reset-quantum-state qvm) ; Do something with the
-                                             ; memory.
-              (setf qvm nil)
-              ;; We actually have to explicitly garbage collect to make
-              ;; sure the memory gets freed.
-              (tg:gc :full t))
+    (flet ((freed-p (name)
+             (let ((shm (gethash name qvm::**shared-memories**)))
+               (or (null shm)
+                   (cffi:null-pointer-p (qvm::posix-shared-memory-pointer shm))))))
+      (loop :with big-qubit-amount := 26
+            ;; This should allocate about
+            ;;
+            ;;     (8 + 8) * 2^26 / 1024^2 = 1 GiB
+            ;;
+            ;; per iteration.
+            :with qvm := nil
+            :for seq :below 16
+            :for name := (shared-memory-test-name "TEST_C" (mod seq 8)) ; make sure we repeat names
+            :do (setf qvm (qvm:make-qvm big-qubit-amount :allocation name))
+                (write-char #\a) (finish-output)
+                (qvm::reset-quantum-state qvm) ; Do something with the
+                                               ; memory.
+                (setf qvm nil)
+                ;; The memory is freed by a finalizer, which SBCL runs
+                ;; in another thread some time after a garbage
+                ;; collection finds the QVM unreachable, so wait for it.
+                (is (loop :repeat 1000
+                          :do (tg:gc :full t)
+                              (sleep 0.01)
+                          :thereis (freed-p name)))))
     (write-char #\]) (finish-output)
     nil))
 

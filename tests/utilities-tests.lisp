@@ -95,3 +95,32 @@
     (is (= target (qvm::eject-bit #b11011 2)))
     (is (= target (qvm::eject-bit #b10111 3)))
     (is (= target (qvm::eject-bit #b01111 4)))))
+
+(deftest test-seeded-random-state ()
+  "Integer seeds of any size give reproducible and distinct random states."
+  (flet ((draws (seed)
+           (qvm:with-random-state ((qvm:seeded-random-state seed))
+             (loop :repeat 4 :collect (mt19937:random 1.0d0)))))
+    (is (equal (draws 0) (draws 0)))
+    (is (equal (draws (expt 2 40)) (draws (expt 2 40))))
+    (is (= 5 (length (remove-duplicates (mapcar #'draws (list 0 1 (expt 2 32) (1+ (expt 2 32)) (expt 2 64)))
+                                        :test #'equal)))))
+  (signals error (qvm:seeded-random-state -1))
+  ;; Without a seed, each random state is new.
+  (let ((a (qvm:seeded-random-state nil))
+        (b (qvm:seeded-random-state nil)))
+    (is (not (eq a mt19937:*random-state*)))
+    (is (/= (mt19937:random 1.0d0 a) (mt19937:random 1.0d0 b)))))
+
+(deftest test-file-integers ()
+  "Parse the integers of cgroup files."
+  (uiop:with-temporary-file (:stream s :pathname path :direction :output)
+    (write-line "max 100000" s)
+    :close-stream
+    (is (equal '(nil 100000) (qvm::file-integers path))))
+  (uiop:with-temporary-file (:stream s :pathname path :direction :output)
+    (write-line "250000  100000" s)
+    :close-stream
+    (is (equal '(250000 100000) (qvm::file-integers path))))
+  (is (null (qvm::file-integers "/nonexistent/qvm/file")))
+  (is (<= 1 (qvm::count-logical-cores))))

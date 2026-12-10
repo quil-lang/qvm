@@ -175,6 +175,26 @@ Y 1"))))
                          2))))
       (is (every #'quil::double= answer '(1.0d0 -1.0d0 0.0d0))))))
 
+(deftest test-expectation-leaves-state-unchanged ()
+  "Computing expectation values doesn't change a persistent wavefunction, whose state may be prepared by earlier requests."
+  (let ((persistent-wavefunction qvm-app::**persistent-wavefunction**)
+        (wavefunction (qvm::make-lisp-cflonum-vector 2)))
+    ;; The state |+>.
+    (fill wavefunction (qvm:cflonum (sqrt 0.5d0)))
+    (unwind-protect
+         (progn
+           (setf qvm-app::**persistent-wavefunction** wavefunction)
+           (dotimes (i 2)
+             (is (every #'quil::double=
+                        (mute (qvm-app::perform-expectation
+                               'qvm-app::pure-state
+                               (quil:safely-parse-quil "")
+                               (mapcar #'quil:safely-parse-quil '("X 0" "Z 0"))
+                               1))
+                        '(1.0d0 0.0d0)))
+             (is (every (lambda (z) (quil::double= (sqrt 0.5d0) z)) wavefunction))))
+      (setf qvm-app::**persistent-wavefunction** persistent-wavefunction))))
+
 (define-condition server-started-condition ()
   ()
   (:documentation "A throw-away condition for testing server startup behaviour."))
@@ -258,3 +278,55 @@ I 1")
                          :gate-noise '(1.0d0 0.0d0 0.0d0)))))
       ;; The noise turns the prepared state into |1>.
       (is (quil::double= -1.0d0 (first answer))))))
+
+(deftest test-multishot-resets-classical-memory ()
+  "Each multishot trial starts with fresh classical memory."
+  (dolist (simulation-method '(qvm-app::pure-state qvm-app::full-density-matrix))
+    (let ((answer (mute (qvm-app::perform-multishot
+                         simulation-method
+                         (quil:safely-parse-quil "DECLARE b BIT; NOT b")
+                         0
+                         (alexandria:plist-hash-table (list "b" t) :test 'equal)
+                         3))))
+      (is (equalp (gethash "b" answer) '((1) (1) (1)))))))
+
+(deftest test-request-random-states ()
+  "Requests may be seeded with any non-negative integer."
+  (flet ((draw (seed)
+           (qvm:with-random-state ((qvm-app::get-random-state seed))
+             (mt19937:random 1.0d0))))
+    (is (= (draw (expt 2 40)) (draw (expt 2 40))))
+    (is (/= (draw 0) (draw 1))))
+  (signals error (qvm-app::get-random-state -1))
+  (signals error (qvm-app::get-random-state 1.5)))
+
+(deftest test-noise-pragmas-are-not-consumed ()
+  "Configuring a QVM from a program doesn't change the program."
+  (let ((quil (quil:safely-parse-quil "PRAGMA READOUT-POVM 0 \"(0.0 0.0 1.0 1.0)\"
+PRAGMA ADD-KRAUS I 0 \"(1.0 0.0 0.0 1.0)\"
+I 0")))
+    (dotimes (i 2)
+      (let ((qvm (mute (qvm-app::make-appropriate-qvm 'qvm-app::pure-state quil 1 nil nil))))
+        (is (= 1 (hash-table-count (qvm::readout-povms qvm))))
+        (is (= 1 (hash-table-count (qvm::noisy-gate-definitions qvm))))))))
+
+(deftest test-qubit-mapping-preserves-order ()
+  "Qubits are renumbered in increasing order, except for a persistent wavefunction."
+  (multiple-value-bind (quil mapping)
+      (mute (qvm-app::process-quil (quil:safely-parse-quil "X 3; H 1")))
+    (is (equalp #(1 3) mapping))
+    (is (equal '(1 0)
+               (map 'list (lambda (isn) (quil:qubit-index (first (quil:application-arguments isn))))
+                    (quil:parsed-program-executable-code quil)))))
+  (is (equalp #() (nth-value 1 (mute (qvm-app::process-quil (quil:safely-parse-quil "DECLARE b BIT; NOT b"))))))
+  (let ((old qvm-app::**persistent-wavefunction**))
+    (unwind-protect
+         (progn
+           (setf qvm-app::**persistent-wavefunction** (qvm::make-lisp-cflonum-vector 16))
+           (multiple-value-bind (quil mapping)
+               (qvm-app::process-quil (quil:safely-parse-quil "X 3"))
+             (is (null mapping))
+             (is (= 3 (quil:qubit-index
+                       (first (quil:application-arguments
+                               (aref (quil:parsed-program-executable-code quil) 0))))))))
+      (setf qvm-app::**persistent-wavefunction** old))))

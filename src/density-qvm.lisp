@@ -46,7 +46,7 @@
 (defmethod amplitudes ((qvm density-qvm))
   (state-elements (state qvm)))
 
-(defmethod (setf amplitudes) (new-amplitudes qvm)
+(defmethod (setf amplitudes) (new-amplitudes (qvm density-qvm))
   (setf (state-elements (state qvm)) new-amplitudes))
 
 (defmethod initialize-instance :after ((qvm density-qvm) &rest args)

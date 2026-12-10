@@ -183,10 +183,7 @@ statements and convert them into a hash-table with keys
                                 (list (magicl:from-list
                                        (cl-quil:pragma-matrix-entries instr)
                                        (list d d)
-                                       :type '(complex double-float))))))
-                ;; change to no-op to prevent the QVM from logging
-                ;; warnings about these pragmas
-                (change-class instr 'cl-quil:no-operation))
+                                       :type '(complex double-float)))))))
     kraus-ops))
 
 
@@ -200,8 +197,5 @@ single qubit readout povm.
     (loop :for instr :across (quil:parsed-program-executable-code quil)
           :when (typep instr 'cl-quil.frontend:pragma-readout-povm)
             :do (setf (gethash (cl-quil:pragma-qubit-index instr) readout-povms)
-                      (cl-quil:pragma-matrix-entries instr))
-                ;; change to no-op to prevent the QVM from logging
-                ;; warnings about these pragmas
-                (change-class instr 'cl-quil:no-operation))
+                      (cl-quil:pragma-matrix-entries instr)))
     readout-povms))

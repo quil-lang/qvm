@@ -21,7 +21,7 @@
     :reader block-size
     :initarg :block-size
     :type alexandria:non-negative-fixnum
-    :documentation "Minimum number of amplitudes per single block matrix-vector multiplication. This must be an even number and is typically chosen to be equal to two times the arity of the instruction with the maximum arity in the program to be executed.")
+    :documentation "Amplitudes per block. A power of two at least as large as the largest gate dimension.")
    (permutation
     :reader permutation
     :writer update-permutation
@@ -54,7 +54,8 @@
 
   (assert (not (minusp (number-of-qubits global-addresses))))
   (assert (plusp (number-of-processes global-addresses)))
-  (assert (evenp (block-size global-addresses)))
+  (unless (and (plusp (block-size global-addresses)) (= 1 (logcount (block-size global-addresses))))
+    (error "The DQVM block size must be a positive power of two."))
 
   (setf (slot-value global-addresses 'block-size)
         (min (block-size global-addresses) (number-of-addresses global-addresses)))

@@ -8,9 +8,10 @@
   :depends-on (#:dqvm2
                #:fiasco)
   :perform (asdf:test-op (o s)
-                         (uiop:symbol-call :dqvm2-tests
-                                           '#:run-dqvm2-tests))
+             (unless (uiop:symbol-call '#:dqvm2-tests '#:run-dqvm2-tests)
+               (error "Distributed QVM tests failed.")))
   :pathname "tests/"
+  :serial t
   :components ((:file "package")
                (:file "suite")
                (:file "permutation-tests")

@@ -45,8 +45,10 @@
 
 (defmethod transition ((qvm classical-memory-mixin) (instr quil:classical-not-integer))
   (let ((mref (quil:classical-target instr)))
+    ;; INTEGERs are signed, and the complement of a signed 64-bit
+    ;; integer is again one.
     (setf (dereference-mref qvm mref)
-          (ldb (byte 64 0) (lognot (dereference-mref qvm mref)))))
+          (lognot (dereference-mref qvm mref))))
   (incf (pc qvm))
   qvm)
 

@@ -11,9 +11,9 @@
           "Trying to measure qubit ~D on a QVM with only ~D qubit~:P."
           q
           (qvm:number-of-qubits qvm))
-  (let* ((r (mt19937:random 1.0d0))
-         (excited-probability (wavefunction-excited-state-probability (addresses qvm) (amplitudes qvm) q))
-         (cbit (bcast (boolean-bit (<= r excited-probability)))))
+  (let* ((excited-probability (wavefunction-excited-state-probability (addresses qvm) (amplitudes qvm) q))
+         (cbit (bcast (boolean-bit (and (zerop (rank qvm))
+                                        (< (mt19937:random 1.0d0) excited-probability))))))
 
     ;; Force the non-deterministic measurement.
     (force-measurement cbit q qvm excited-probability)

@@ -34,48 +34,20 @@
 (defmethod initialize-instance :after ((qvm distributed-qvm) &rest initargs)
   (declare (ignore initargs))
 
-  (let* ((rank (rank qvm))
-         (number-of-processes (number-of-processes qvm))
-         (number-of-qubits (number-of-qubits qvm))
-         (maximum-arity (get-maximum-arity (qvm::program qvm)))
-         (block-size (if (plusp maximum-arity)
-                         (* 2 maximum-arity)
-                         (block-size (addresses qvm))))
-         (global-addresses (make-instance 'global-addresses :number-of-processes number-of-processes
-                                                            :number-of-qubits number-of-qubits
-                                                            :block-size block-size))
-         (addresses (make-instance 'addresses :rank rank
-                                              :global-addresses global-addresses))
-         (number-of-addresses (number-of-addresses addresses)))
-
-    ;; Initialize address table.
-    (setf (addresses qvm) addresses)
-
-    (let ((allocation (make-instance 'qvm:c-allocation :length number-of-addresses)))
-      ;; Initialize wave function proper.
+  (let ((allocation (make-instance 'qvm:c-allocation :length (number-of-addresses (addresses qvm)))))
+    (dolist (slot '(amplitudes scratch))
       (multiple-value-bind (buf fin)
           (qvm:allocate-vector allocation)
-
-        (setf (slot-value qvm 'amplitudes) buf)
-        (trivial-garbage:finalize qvm fin))
-
-      (multiple-value-bind (buf fin)
-          (qvm:allocate-vector allocation)
-
-        (setf (slot-value qvm 'scratch) buf)
+        (setf (slot-value qvm slot) buf)
         (trivial-garbage:finalize qvm fin)))
-
-    ;; XXX Don't forget about get-maximum-arity and load-program. Perhaps
-    ;; keep that in mind in reinitialize-instance?
-
     (reset-wavefunction qvm)))
 
 (defmethod reset-wavefunction ((qvm distributed-qvm) &optional (address 0))
   "Initialize the wavefunction in QVM with a delta distribution concentrated at ADDRESS, which is the zero ket by default."
-  (let ((addresses (addresses qvm)))
-    (when (address-member address addresses)
-      (setf (aref (amplitudes qvm) (offset addresses address))
-            (qvm:cflonum 1))))
+  (let ((local-offset (offset (addresses qvm) address)))
+    (fill (amplitudes qvm) (qvm:cflonum 0))
+    (when local-offset
+      (setf (aref (amplitudes qvm) local-offset) (qvm:cflonum 1))))
   qvm)
 
 (defmethod reset-wavefunction-debug ((qvm distributed-qvm))
@@ -115,32 +87,32 @@
           (pushnew (cons i (quil:qubit-index qubit)) transpositions)
         :finally (return (make-permutation transpositions))))
 
+(defun transfer-amplitudes (fh qvm output)
+  (let* ((addresses (addresses qvm))
+         (width qvm::+octets-per-cflonum+)
+         (writep (boolean-bit output)))
+    (dotimes (i (number-of-addresses addresses))
+      (check-mpi (dqvm-file-transfer fh writep (* width (get-address-by-offset addresses i))
+                                     (static-vector-pointer (amplitudes qvm) :offset (* width i))
+                                     width)))))
+
+(defun transfer-wavefunction (qvm filename output)
+  (let ((bytes (* qvm::+octets-per-cflonum+ (number-of-addresses (global-addresses (addresses qvm))))))
+    (unless (with-open-mpi-file (fh filename :output output)
+              (cffi:with-foreign-object (matches :int)
+                (check-mpi (dqvm-file-check-size fh (boolean-bit output) bytes *standard-communicator* matches))
+                (when (plusp (cffi:mem-ref matches :int))
+                  (transfer-amplitudes fh qvm output)
+                  t)))
+      ;; All ranks rejected the size and closed the file, so callers can
+      ;; handle this input error without abandoning an outstanding collective.
+      (error "Wavefunction file ~S does not match the expected size (~D bytes)." filename bytes)))
+  qvm)
+
 (defmethod save-wavefunction ((qvm distributed-qvm) filename)
-  "Save wavefunction in QVM to FILENAME in parallel.
-
-The file format is a consecutive set of bytes containing the floating point representations of the real and imaginary parts of the ordered amplitudes."
-  (format-log :debug "Saving wave function to ~S" filename)
-
-  (uiop:delete-file-if-exists filename)
-
-  (let ((addresses (addresses qvm))
-        (amplitudes (amplitudes qvm)))
-
-    (with-open-mpi-file (fh filename :output t)
-      (loop :for offset :from 0 :by qvm::+octets-per-cflonum+
-            :for ptr-amplitude := (static-vector-pointer amplitudes :offset offset)
-            :for index :from 0 :below (number-of-addresses addresses)
-            :for address := (get-address-by-offset addresses index)
-            :for file-offset := (* address qvm::+octets-per-cflonum+)
-            :do (check-mpi (dqvm-file-transfer fh 1 file-offset ptr-amplitude
-                                               qvm::+octets-per-cflonum+))))))
-
-;;; XXX Add functions to handle the case when a program is reloaded and block-size changes.
+  "Collectively write real/imaginary pairs in logical address order to FILENAME."
+  (transfer-wavefunction qvm filename t))
 
 (defmethod load-wavefunction ((qvm distributed-qvm) filename)
-  "Load wavefunction from FILENAME into QVM's AMPLITUDES slot."
-  (with-open-mpi-file (fh filename)
-    (when (zerop (rank qvm))
-      (let ((wf (amplitudes qvm)))
-        (check-mpi (dqvm-file-transfer fh 0 0 (static-vector-pointer wf)
-                                       (* (length wf) qvm::+octets-per-cflonum+)))))))
+  "Collectively restore the logical wavefunction from FILENAME."
+  (transfer-wavefunction qvm filename nil))

@@ -22,9 +22,14 @@
 
     <F| O1 |F>,  <F| O2 |F>,  ...    for Oi in OPERATORS.
 "
-  (%perform-expectation simulation-method #'pure-state-expectation state-prep operators num-qubits gate-noise measurement-noise))
+  (let ((workspace nil))
+    (flet ((expectation (qvm op)
+             (setf workspace (qvm:copy-wavefunction (qvm::amplitudes qvm) workspace))
+             (pure-state-expectation qvm op workspace)))
+      (%perform-expectation simulation-method #'expectation state-prep operators num-qubits gate-noise measurement-noise))))
 
 (defun %perform-expectation (simulation-method expectation-op state-prep operators num-qubits gate-noise measurement-noise)
+  "Prepare a state with the program STATE-PREP, and return a list of the expectation values in that state of the OPERATORS, which are programs. EXPECTATION-OP is a function of the QVM whose state has been prepared and an operator, which returns the expectation value of the operator without changing the state."
   (check-type state-prep quil:parsed-program)
   (dolist (o operators) (check-type o quil:parsed-program))
   (check-type num-qubits (integer 0))
@@ -55,57 +60,46 @@
       (with-timeout
           (qvm:run qvm)))
     (format-log "Finished state prep in ~D ms." timing)
-    (format-log "Copying prepared state.")
-    (let ((prepared-wf
-            (with-timing (timing)
-              (qvm:copy-wavefunction (qvm::amplitudes qvm))))
-          (first-time t))
-      (format-log "Copied prepared state in ~D ms." timing)
-      ;; Compute the expectations of the operators.
-      (loop :for i :from 1
-            :for op :in operators
-            :collect (let (expectation)
-                       (format-log "Computing the expectation value of the ~:R operator." i)
-                       (with-timing (timing)
-                         (setf expectation (funcall expectation-op qvm prepared-wf op first-time))
-                         (setf first-time nil))
-                       (format-log "Computed ~:R expectation value in ~D ms." i timing)
-                       (assert (< (abs (imagpart expectation)) 1e-14))
-                       (unless (zerop (imagpart expectation))
-                         (warn "Non-zero but acceptable imaginary part of expectation value: ~A" expectation))
-                       (realpart expectation))))))
+    ;; Compute the expectations of the operators.
+    (loop :for i :from 1
+          :for op :in operators
+          :collect (let (expectation)
+                     (format-log "Computing the expectation value of the ~:R operator." i)
+                     (with-timing (timing)
+                       (setf expectation (funcall expectation-op qvm op)))
+                     (format-log "Computed ~:R expectation value in ~D ms." i timing)
+                     (assert (< (abs (imagpart expectation)) 1e-14))
+                     (unless (zerop (imagpart expectation))
+                       (warn "Non-zero but acceptable imaginary part of expectation value: ~A" expectation))
+                     (realpart expectation)))))
 
-(defun pure-state-expectation (qvm prepared-state op &optional first-time)
+(defun pure-state-expectation (qvm op workspace)
+  "Compute the expectation value <ψ|OP|ψ> of the operator OP, a program, in the pure state ψ of the QVM, without changing ψ. WORKSPACE must be a copy of the wavefunction of ψ, to which OP is applied."
   (flet ((inner-product (a b)
            (declare (type qvm::quantum-state a b))
            (loop :for ai :of-type qvm::cflonum :across a
                  :for bi :of-type qvm::cflonum :across b
                  :sum (* (conjugate ai) bi))))
-    (let* ((amplitudes (qvm::amplitudes qvm))
-           (num-qubits (qvm:number-of-qubits qvm))
+    (let* ((num-qubits (qvm:number-of-qubits qvm))
            ;; The observable OP must be applied exactly, so don't
            ;; apply it with QVM, which may be noisy.
            (ideal-qvm (make-instance 'qvm:pure-state-qvm
                                      :number-of-qubits num-qubits
                                      :state (make-instance 'qvm:pure-state
                                                            :num-qubits num-qubits
-                                                           :amplitudes amplitudes))))
-      (unless first-time
-        (qvm:copy-wavefunction prepared-state amplitudes))
+                                                           :amplitudes workspace))))
       (qvm:load-program ideal-qvm op)
       (qvm:run ideal-qvm)
-      (inner-product prepared-state amplitudes))))
+      (inner-product (qvm::amplitudes qvm) (qvm::amplitudes ideal-qvm)))))
 
-(defun mixed-state-expectation (qvm prepared-state op &optional first-time)
+(defun mixed-state-expectation (qvm op)
   "Computes tr(Q ρ) where Q is the Hermitian matrix corresponding to
-the quil program OP, and ρ is the density matrix represented as the
-amplitudes in PREPARED-STATE."
-  (declare (ignore first-time))
+the quil program OP, and ρ is the density matrix of the QVM."
   (destructuring-bind (rows cols) (array-dimensions (qvm::matrix-view (qvm::state qvm)))
-    ;; PREPARED-STATE is the row-major vectorization of ρ, which
-    ;; MAGICL:FROM-ARRAY reads as ρ itself.
+    ;; The amplitudes of the QVM are the row-major vectorization of
+    ;; ρ, which MAGICL:FROM-ARRAY reads as ρ itself.
     (let ((op-matrix (quil:parsed-program-to-logical-matrix op))
-          (density-matrix (magicl:from-array prepared-state
+          (density-matrix (magicl:from-array (qvm::amplitudes qvm)
                                              (list rows cols)
                                              :type '(complex double-float)
                                              :input-layout :row-major)))

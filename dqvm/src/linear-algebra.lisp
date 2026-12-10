@@ -15,7 +15,11 @@
   "Generalized matrix-matrix multiplication routine.")
 
 (defun compute-matrix-vector-products (matrix input-array output-array start-offset end-offset)
-  (magicl.cffi-types:with-array-pointers ((ptr-a (magicl::storage matrix)))
+  (magicl.cffi-types:with-array-pointers
+      ((ptr-a (let ((storage (magicl::storage matrix)))
+                (if (typep storage '(simple-array qvm:cflonum (*)))
+                    storage
+                    (map '(simple-array qvm:cflonum (*)) #'qvm:cflonum storage)))))
     (let* ((m (magicl:ncols matrix))
            (n (/ (- end-offset start-offset) m))
            (pos (* start-offset qvm::+octets-per-cflonum+))
@@ -24,15 +28,14 @@
 
       (cffi:with-foreign-objects ((ptr-m :int32)
                                   (ptr-n :int32)
-                                  (inc :int32)
                                   (alpha +foreign-flonum+ 2)
                                   (beta +foreign-flonum+ 2))
         (setf (cffi:mem-ref ptr-m :int32) m
               (cffi:mem-ref ptr-n :int32) n
-              (cffi:mem-ref inc :int32) 1
               (cffi:mem-aref alpha +foreign-flonum+ 0) (qvm:flonum 1)
               (cffi:mem-aref alpha +foreign-flonum+ 1) (qvm:flonum 0)
               (cffi:mem-aref beta +foreign-flonum+ 0) (qvm:flonum 0)
               (cffi:mem-aref beta +foreign-flonum+ 1) (qvm:flonum 0))
 
-        (funcall +gemm+ "N" "N" ptr-m ptr-n ptr-m alpha ptr-a ptr-m ptr-x ptr-m beta ptr-y ptr-m)))))
+        (funcall +gemm+ (ecase (magicl:layout matrix) (:column-major "N") (:row-major "T"))
+                 "N" ptr-m ptr-n ptr-m alpha ptr-a ptr-m ptr-x ptr-m beta ptr-y ptr-m)))))

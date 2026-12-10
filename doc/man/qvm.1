@@ -266,6 +266,40 @@ numbers in standard computational order. For example, the first group
 of 8 octets refer to, in big-endian order, the real part of the
 amplitude associated with the all-zero state. The next group of 8
 octets refer to the imaginary part of that amplitude.
+
+The wavefunction only includes the qubits that the program uses,
+renumbered from zero in increasing order of their indexes. For
+example, the wavefunction of a program that uses only qubits 1 and 3
+is a wavefunction of two qubits, in which qubit 1 is the least
+significant bit of a basis state and qubit 3 the next. (Qubits of a
+persistent wavefunction, see "--shared", are not renumbered.)
+.RE
+
+"probabilities" \- Compute the probabilities of the basis states.
+.RS
+Runs a program, and returns the probability of measuring each
+computational basis state.
+
+For this call, the payload requires the same keys as for
+"wavefunction".
+
+The probabilities are returned as a binary stream of octets
+("application/octet-stream"). The HTTP response field
+"Content-Length" contains the number of octets that will be sent. Each
+group of 8 octets encodes, in big-endian order, an IEEE-754
+double-precision floating-point probability. The basis states are in
+the same order, and over the same qubits, as those of
+"wavefunction".
+.RE
+
+"run-for-effect" \- Run a program for its effect.
+.RS
+Runs a program, and returns the JSON value true. This is useful with
+a persistent wavefunction (see "--shared"), which the program
+modifies.
+
+For this call, the payload requires the same keys as for
+"wavefunction".
 .RE
 
 "multishot-measure" \- Perform an optimized multishot experiment.

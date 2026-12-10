@@ -22,3 +22,33 @@ More precisely, idempotent in side-effects. The function PREPARE-FOR-PARALLELIZA
         (is (= num-workers-2 2)) ; Were two workers actually created ?
         (is (eq save-kernel-1 save-kernel-1-again)) ; Was the second preparation a no-op ?
         (is (not (eq save-kernel-1 save-kernel-2)))))) ; Did the third preparation create a new worker pool ?
+
+(deftest test-qaoa-landscape-examples ()
+  "The serial and parallel QAOA landscape examples start each point from the zero state, and respect the lower bound of the angles."
+  (let* ((graph (qvm-examples::line-graph 2))
+         (shots 2000)
+         (tolerance (* 5 (sqrt (/ 1/4 shots)))))
+    (flet ((exact-cut (angle)
+             ;; The expected cut weight when both angles are ANGLE.
+             (multiple-value-bind (qvm beta gamma) (qvm-examples::produce-qvm-for-qaoa-problem graph)
+               (setf (qvm::dereference-mref qvm beta) angle
+                     (qvm::dereference-mref qvm gamma) angle)
+               (run qvm)
+               (loop :for i :below (length (qvm::amplitudes qvm))
+                     :sum (* (qvm:probability (aref (qvm::amplitudes qvm) i))
+                             (qvm-examples::cut-weight graph i))))))
+      ;; At gamma = 0 the state is uniform, so half of the samples cut
+      ;; the edge.
+      (dolist (landscape (list (qvm-examples::qaoa-serial graph 5 :shots shots)
+                               (qvm-examples::qaoa-parallel graph 5 :shots shots)))
+        (dotimes (row 5)
+          (is (< (abs (- 1/2 (aref landscape row 0))) tolerance))))
+      ;; A one-point landscape is at the lower bound of the angles.
+      (let ((angle (alexandria:extremum '(0.3d0 0.5d0 0.7d0 1.0d0) #'>
+                                        :key (lambda (a) (abs (- 1/2 (exact-cut a)))))))
+        (is (< (* 2 tolerance) (abs (- 1/2 (exact-cut angle)))))
+        (dolist (qaoa (list #'qvm-examples::qaoa-serial #'qvm-examples::qaoa-parallel))
+          (let ((landscape (funcall qaoa graph 1 :shots shots
+                                                 :start-range angle
+                                                 :end-range (+ angle 1))))
+            (is (< (abs (- (exact-cut angle) (aref landscape 0 0))) tolerance))))))))

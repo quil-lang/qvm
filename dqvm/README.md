@@ -23,6 +23,28 @@ Each rank reads the Quil file (and any includes) and collectively saves the fina
 state to `wavefunction.dat` in the working directory. Use a shared filesystem
 on a cluster.
 
+To run the tests, make the checkout visible to ASDF and compile the suite once
+before starting any parallel processes:
+
+```sh
+export CL_SOURCE_REGISTRY="$(cd .. && pwd)//:${CL_SOURCE_REGISTRY:-}"
+sbcl --non-interactive --load "${QUICKLISP_SETUP:-$HOME/quicklisp/setup.lisp}" \
+     --eval '(ql:quickload :dqvm2-tests)'
+for n in 1 2 3 4; do
+    mpiexec -n "$n" sbcl --non-interactive --load "${QUICKLISP_SETUP:-$HOME/quicklisp/setup.lisp}" \
+        --eval '(asdf:test-system :dqvm2)' || exit 1
+done
+```
+
+When constructing a machine yourself, choose a power-of-two `:block-size` at
+least as large as the largest gate matrix dimension. `save-wavefunction` and
+`load-wavefunction` are collective: pass the same filename on every rank.
+Checkpoints contain native-endian real/imaginary pairs in logical address
+order; loading does not require the original block size or rank count.
+A size mismatch is reported after all ranks close the file. An unexpected
+failure on one rank during transfer aborts the MPI job: other ranks may
+already be waiting in a different collective.
+
 ## History
 
 This project was started by Robert Smith and Lauren Capelluto in February 2018 at Rigetti Computing. It was initially created purely locally using threads with concurrent mailboxes. It was prototyped on a ten node cluster called "rackpup". Each node is a Raspberry Pi Model 3 Model B with a 1.2 GHz quad-core ARM Cortex-A53 and 1 GB of RAM, running on a 64-bit pre-release of Debian.

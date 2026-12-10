@@ -227,3 +227,15 @@ X 0"))
     (is (= 0 (qvm:memory-ref q "ro" 0)))
     (is (= 1 (qvm:memory-ref q "ro" 1)))
     (is (= 0 (qvm:memory-ref q "ro" 2)))))
+
+(deftest test-classical-not-integer ()
+  "NOT complements signed INTEGERs."
+  (let ((q (qvm:make-qvm 1)))
+    (load-program q (quil:parse-quil "DECLARE x INTEGER[3]; NOT x[0]; NOT x[1]; NOT x[2]")
+                  :supersede-memory-subsystem t)
+    (setf (qvm:memory-ref q "x" 0) 5
+          (qvm:memory-ref q "x" 2) (- (expt 2 63)))
+    (run q)
+    (is (= -6 (qvm:memory-ref q "x" 0)))
+    (is (= -1 (qvm:memory-ref q "x" 1)))
+    (is (= (1- (expt 2 63)) (qvm:memory-ref q "x" 2)))))

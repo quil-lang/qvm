@@ -140,6 +140,8 @@ After FILE is created, one may plot the data with gnuplot. The following command
 (defun qaoa-serial (graph width &key (shots 1000)
                                      (start-range 0.0d0)
                                      (end-range   pi))
+  (check-type width (integer 1))
+  (check-type shots (integer 1))
   (let ((results (make-array (list width width) :element-type 'qvm:flonum
                                                 :initial-element (qvm:flonum -100)))
         (step (qvm:flonum (/ (- end-range start-range) width)))
@@ -148,8 +150,8 @@ After FILE is created, one may plot the data with gnuplot. The following command
       (let ((time (get-internal-real-time)))
         (dotimes (index (* width width))
           (multiple-value-bind (row col) (floor index width)
-            (let ((gamma-angle (* col step))
-                  (beta-angle (* row step)))
+            (let ((gamma-angle (+ start-range (* col step)))
+                  (beta-angle (+ start-range (* row step))))
               (setf (qvm::dereference-mref qvm beta) beta-angle
                     (qvm::dereference-mref qvm gamma) gamma-angle)
               (qvm:run qvm)
@@ -165,6 +167,8 @@ After FILE is created, one may plot the data with gnuplot. The following command
 (defun qaoa-parallel (graph width &key (shots 1000)
                                        (start-range 0.0d0)
                                        (end-range   pi))
+  (check-type width (integer 1))
+  (check-type shots (integer 1))
   (let ((results (make-array (list width width) :element-type 'qvm:flonum
                                                 :initial-element (qvm:flonum -100)))
         (step (qvm:flonum (/ (- end-range start-range) width)))
@@ -175,8 +179,8 @@ After FILE is created, one may plot the data with gnuplot. The following command
       (multiple-value-bind (qvm beta gamma) (produce-qvm-for-qaoa-problem graph)
         (loop :for index :from start :below end :do
           (multiple-value-bind (row col) (floor index width)
-            (let ((gamma-angle (* col step))
-                  (beta-angle (* row step)))
+            (let ((gamma-angle (+ start-range (* col step)))
+                  (beta-angle (+ start-range (* row step))))
               (setf (qvm::dereference-mref qvm beta) beta-angle
                     (qvm::dereference-mref qvm gamma) gamma-angle)
               (qvm:run qvm)
@@ -184,11 +188,7 @@ After FILE is created, one may plot the data with gnuplot. The following command
                 (setf (aref results row col) (/ (loop :for bitstring :across samples
                                                       :sum (cut-weight graph bitstring))
                                                 (qvm:flonum shots))))
-              ;;(qvm::reset-quantum-state qvm)
-              (let ((amps (qvm::amplitudes qvm)))
-                (declare (optimize speed (safety 0) (debug 0) (space 0))
-                         (type qvm::quantum-state amps))
-                (fill amps (qvm:cflonum 0))))))))
+              (qvm::reset-quantum-state qvm))))))
     (values results (- (get-internal-real-time) start-time))))
 
 (defun compare-serial-vs-parallel ()

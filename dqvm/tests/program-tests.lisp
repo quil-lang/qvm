@@ -1,4 +1,4 @@
-;;;; tests/run-tests.lisp
+;;;; tests/program-tests.lisp
 ;;;;
 ;;;; Author: Juan M. Bello-Rivas
 
@@ -12,55 +12,43 @@
                                       :collect (qvm:cflonum (qvm:boolean-bit (zerop i))))))
 
 (defun make-debug-wavefunction (number-of-amplitudes)
-  "Create wavefunction whose amplitudes are consecutive numbers starting from zero."
+  "Give each address a distinguishable complex amplitude for gate comparisons."
   (make-array number-of-amplitudes
               :element-type 'qvm:cflonum
               :initial-contents (loop :for i :from 0 :below number-of-amplitudes
-                                      :collect (qvm:cflonum i))))
+                                      :collect (qvm:cflonum (complex i (- 1 i))))))
 
 (defun run-qvm (number-of-qubits parsed-program &optional initial-wavefunction)
   "Run PARSED-PROGRAM on a PURE-STATE-QVM with qubit size NUMBER-OF-QUBITS and return the wavefunction."
   (let* ((qvm:*compile-before-running* nil)
          (number-of-amplitudes (expt 2 number-of-qubits))
          (state (make-instance 'qvm:pure-state :num-qubits number-of-qubits
-                                               :amplitudes (or initial-wavefunction
+                                               :amplitudes (or (and initial-wavefunction (copy-seq initial-wavefunction))
                                                                (make-debug-wavefunction number-of-amplitudes))))
          (qvm (make-instance 'qvm:pure-state-qvm
                              :number-of-qubits number-of-qubits
                              :state state)))
-    (qvm:load-program qvm parsed-program)
+    (qvm:load-program qvm parsed-program :supersede-memory-subsystem t)
     (qvm:run qvm)
     (qvm::amplitudes qvm)))
 
 (defun run-dqvm (number-of-qubits parsed-program &optional initial-wavefunction)
-  "Run PARSED-PROGRAM on a DISTRIBUTED-QVM with qubit size NUMBER-OF-QUBITS and return the wavefunction."
-  (let* ((block-size (expt 2 (dqvm2::get-maximum-arity (quil:parsed-program-executable-code parsed-program))))
+  "Run PARSED-PROGRAM on the real communicator and return this rank's machine."
+  (let* ((block-size (ash 1 (max 1 (dqvm2::get-maximum-arity (quil:parsed-program-executable-code parsed-program)))))
          (qvm (make-distributed-qvm :number-of-qubits number-of-qubits
-                                    :number-of-processes 1 :rank 0
-                                    :block-size block-size))
-         (amplitudes (amplitudes qvm))
-         (number-of-amplitudes (length amplitudes)))
+                                    :block-size block-size)))
+    (when initial-wavefunction
+      (dotimes (i (length (amplitudes qvm)))
+        (setf (aref (amplitudes qvm) i)
+              (aref initial-wavefunction (get-address-by-offset (addresses qvm) i)))))
+    (qvm:load-program qvm parsed-program :supersede-memory-subsystem t)
+    (qvm:run qvm)))
 
-    (let ((initial-wavefunction (or initial-wavefunction
-                                    (make-debug-wavefunction number-of-amplitudes))))
-
-      (dotimes (i number-of-amplitudes)
-        (setf (aref amplitudes i) (aref initial-wavefunction i))))
-
-    (qvm:load-program qvm parsed-program)
-    (qvm:run qvm)
-
-    ;; Reorganize amplitudes before returning.
-    (let ((ordered-amplitudes (make-zero-ket-wavefunction number-of-amplitudes)))
-      (setf (aref ordered-amplitudes 0) (qvm:cflonum 0))
-
-      (dotimes (i number-of-amplitudes ordered-amplitudes)
-        (let ((address (get-address-by-offset (addresses qvm) i)))
-          (setf (aref ordered-amplitudes address) (aref amplitudes i)))))))
+(defun local-state-matches-p (qvm expected)
+  (loop for value across (amplitudes qvm) for i from 0
+        always (quil:double= value (aref expected (get-address-by-offset (addresses qvm) i)))))
 
 (deftest test-deterministic-programs ()
-  (dqvm2::setup-logger)                 ; Placate format-LOG.
-
   (let ((number-of-qubits 4)
         (programs '("I 0"
                     "X 1"
@@ -81,7 +69,8 @@
                     "CNOT 3 1"
                     "CNOT 2 3"
                     "CNOT 3 2"
-                    "H 0; H 1; H 2; RESET 1; RESET 2"
+                    "RESET; X 1; X 3; RESET 1"
+                    "DECLARE theta REAL; MOVE theta[0] 0.7; RX(theta[0]) 2"
                     "CCNOT 0 1 2"
                     "CCNOT 0 2 1"
                     "CCNOT 1 0 2"
@@ -107,26 +96,73 @@
                     "CCNOT 0 1 2; X 1; CCNOT 0 2 1; Y 2; CCNOT 1 0 2; H 0; CCNOT 2 0 1; Z 1; CCNOT 1 2 0; H 2; CCNOT 2 1 0")))
 
     (dolist (program programs)
-      (let* ((parsed-program (quil:parse-quil program))
-             (wf1 (run-qvm number-of-qubits parsed-program))
-             (wf2 (run-dqvm number-of-qubits parsed-program)))
-        (is (every #'quil::double= wf1 wf2))))))
+      (let* ((initial (make-debug-wavefunction (ash 1 number-of-qubits)))
+             (expected (run-qvm number-of-qubits (quil:parse-quil program) initial))
+             (machine (run-dqvm number-of-qubits (quil:parse-quil program) initial)))
+        (is (local-state-matches-p machine expected))))))
 
-(deftest test-non-deterministic-programs ()
-  (dqvm2::setup-logger)                 ; Placate FORMAT-LOG.
+(deftest test-measurement-and-classical-control ()
+  (let* ((machine (run-dqvm 4 (quil:parse-quil
+                               "DECLARE ro BIT[2]; H 3; CNOT 3 0; MEASURE 3 ro[0];
+JUMP-UNLESS @done ro[0]; X 1; LABEL @done; MEASURE 1 ro[1]")))
+         (bit (dqvm2::bcast (qvm:memory-ref machine "ro" 0)))
+         (expected (make-zero-ket-wavefunction 16)))
+    (is (= bit (qvm:memory-ref machine "ro" 0) (qvm:memory-ref machine "ro" 1)))
+    (when (= bit 1)
+      (rotatef (aref expected 0) (aref expected 11)))
+    (is (local-state-matches-p machine expected))
+    (reset-wavefunction machine 15)
+    (fill expected (qvm:cflonum 0))
+    (setf (aref expected 15) (qvm:cflonum 1))
+    (is (local-state-matches-p machine expected))))
 
-  (let ((measure-result (run-dqvm 2 (quil:parse-quil "H 0; H 1; MEASURE 1")
-                                  (make-zero-ket-wavefunction 4)))
-        (array1 (make-array 4 :element-type 'qvm:cflonum
-                              :initial-contents (loop :for i :from 0 :below 4
-                                                      :collect (qvm:cflonum (if (< i 2)
-                                                                                (/ 1 (sqrt 2))
-                                                                                0)))))
-        (array2 (make-array 4 :element-type 'qvm:cflonum
-                              :initial-contents (loop :for i :from 0 :below 4
-                                                      :collect (qvm:cflonum (if (<= 2 i)
-                                                                                (/ 1 (sqrt 2))
-                                                                                0))))))
+(deftest test-distributed-probability ()
+  (let ((machine (run-dqvm 4 (quil:parse-quil "H 0; H 1; H 2; H 3; MEASURE 0"))))
+    (is (quil:double= 0.5d0 (dqvm2::wavefunction-excited-state-probability
+                             (addresses machine) (amplitudes machine) 1)))))
 
-    (is (alexandria:xor (every #'quil::double~ measure-result array1)
-                        (every #'quil::double~ measure-result array2)))))
+(deftest test-large-program-counter ()
+  (let ((machine (make-distributed-qvm :number-of-qubits 4 :block-size 2))
+        (expected (make-zero-ket-wavefunction 16)))
+    (setf (qvm::pc machine) (ash 1 32))
+    (qvm:transition machine (quil:build-gate "X" nil 3))
+    (rotatef (aref expected 0) (aref expected 8))
+    (is (local-state-matches-p machine expected))))
+
+(deftest test-wavefunction-checkpoint ()
+  (let* ((program "Y 2; CNOT 1 3; H 2")
+         (initial (make-debug-wavefunction 16))
+         (expected (run-qvm 4 (quil:parse-quil program) initial))
+         (machine (run-dqvm 4 (quil:parse-quil program) initial))
+         (restored (run-dqvm 4 (quil:parse-quil "I 1")))
+         (name (format nil "dqvm-checkpoint-~D.dat" (dqvm2::bcast (random (ash 1 60) (make-random-state t))))))
+    (unwind-protect
+         (progn
+           (when (zerop (mpi:mpi-comm-rank))
+             (with-open-file (s name :direction :output :element-type '(unsigned-byte 8)
+                                     :if-exists :error)
+               (dotimes (i 512) (write-byte 0 s))))
+           (mpi:mpi-barrier)
+           (save-wavefunction machine name)
+           (is (local-state-matches-p machine expected))
+           (when (zerop (mpi:mpi-comm-rank))
+             (with-open-file (s name :element-type '(unsigned-byte 8))
+               (is (= (file-length s) (* 16 qvm::+octets-per-cflonum+)))
+               (static-vectors:with-static-vector (pair 1 :element-type 'qvm:cflonum)
+                 (is (loop for value across expected do (setf (aref pair 0) value)
+                           always (loop for i below qvm::+octets-per-cflonum+
+                                        always (= (read-byte s)
+                                                  (cffi:mem-aref (static-vectors:static-vector-pointer pair)
+                                                                 :uint8 i))))))))
+           (load-wavefunction restored name)
+           (is (local-state-matches-p restored expected))
+           (qvm:load-program restored (quil:parse-quil "Y 3"))
+           (qvm:run restored)
+           (is (local-state-matches-p restored (run-qvm 4 (quil:parse-quil "Y 3") expected)))
+           ;; Only rank zero expects the wrong size. Nobody may start a read.
+           (let ((n (if (zerop (mpi:mpi-comm-rank)) 3 4)))
+             (signals error (load-wavefunction (make-distributed-qvm :number-of-qubits n) name)))
+           (load-wavefunction restored name)
+           (is (local-state-matches-p restored expected)))
+      (mpi:mpi-barrier)
+      (when (zerop (mpi:mpi-comm-rank)) (uiop:delete-file-if-exists name)))))

@@ -180,3 +180,19 @@ MEASURE 0 ro")))
     (is (= 0 (measured-bit "DECLARE ro BIT; RX(pi) 0; RX(-pi) 0; MEASURE 0 ro")))
     (is (= 1 (measured-bit "DECLARE ro BIT; DECLARE theta REAL; MOVE theta 3.141592653589793; RX(theta) 0; MEASURE 0 ro")))
     (is (= 1 (measured-bit "DECLARE ro BIT; H 0; DAGGER S 0; DAGGER S 0; H 0; MEASURE 0 ro")))))
+(deftest test-stabilizer-qvm-seeded-measurements ()
+  "A seeded random state makes the stabilizer QVM's measurements reproducible."
+  (flet ((measurements ()
+           (let ((qvm (qvm::make-stabilizer-qvm 1)))
+             (load-program qvm (quil:parse-quil "DECLARE ro BIT; RESET; H 0; MEASURE 0 ro")
+                           :supersede-memory-subsystem t)
+             ;; Perturb the global CL:RANDOM state, which mustn't matter.
+             (cl:random 1000)
+             (qvm:with-random-state ((qvm:seeded-random-state 42))
+               (loop :repeat 32
+                     :collect (progn
+                                (run qvm)
+                                (qvm:memory-ref qvm "ro" 0)))))))
+    (let ((first (measurements)))
+      (is (equal first (measurements)))
+      (is (< 0 (count 1 first) 32)))))

@@ -125,7 +125,7 @@ NOTE: This will not copy any multiprocessing aspects."
 
 (defmacro probabilistically (p &body body)
   "Execute BODY with probability 0 <= P <= 1."
-  `(when (< (random 1.0) ,p)
+  `(when (< (random 1.0d0) ,p)
      ,@body))
 
 (defmacro multiprobabilistically (&body clauses)
@@ -202,13 +202,59 @@ The result will be a list of cons cells representing half-open intervals (on the
 (cffi:defcfun (sysconf "sysconf") :long
   (name :int))
 
-(defun count-logical-cores ()
-  "Compute the number of logical cores on the machine."
-  #+unix
-  (or (ignore-errors (sysconf $sc-nprocessors-onln)) 1)
+#+linux
+(cffi:defcfun (%sched-getaffinity "sched_getaffinity") :int
+  (pid :int)
+  (cpusetsize :unsigned-long)
+  (mask :pointer))
 
-  #-unix
-  1)
+(defun affinity-core-count ()
+  "The number of logical cores that this process may run on, or NIL if it can't be determined."
+  #+linux
+  (let ((size 1024))                    ; Room for 8192 cores.
+    (cffi:with-foreign-object (mask :uint8 size)
+      (and (zerop (%sched-getaffinity 0 size mask))
+           (loop :for i :below size
+                 :sum (logcount (cffi:mem-aref mask :uint8 i))))))
+  #-linux
+  nil)
+
+(defun file-integers (path)
+  "Parse the first line of the file at PATH as integers separated by spaces, where a word that isn't an integer is parsed as NIL. Return NIL if the file can't be read."
+  (let ((line (ignore-errors
+               (with-open-file (s path :if-does-not-exist nil)
+                 (and s (read-line s nil nil))))))
+    (and line
+         (loop :with end := 0
+               :for start := (position #\Space line :start end :test-not #'char=)
+               :while start
+               :do (setf end (or (position #\Space line :start start) (length line)))
+               :collect (parse-integer line :start start :end end :junk-allowed t)))))
+
+(defun cgroup-core-limit ()
+  "The number of logical cores that the cgroup CPU bandwidth limit of this process allows, or NIL if it isn't limited."
+  (flet ((limit (quota period)
+           (and (integerp quota) (plusp quota)
+                (integerp period) (plusp period)
+                (max 1 (ceiling quota period)))))
+    (or
+     ;; cgroup v2: "<quota> <period>", or "max <period>" if unlimited.
+     (let ((quota-and-period (file-integers "/sys/fs/cgroup/cpu.max")))
+       (limit (first quota-and-period) (second quota-and-period)))
+     ;; cgroup v1: The quota is -1 if unlimited.
+     (limit (first (file-integers "/sys/fs/cgroup/cpu/cpu.cfs_quota_us"))
+            (first (file-integers "/sys/fs/cgroup/cpu/cpu.cfs_period_us"))))))
+
+(defun count-logical-cores ()
+  "Compute the number of logical cores available to this process, accounting for its processor affinity and for CPU limits imposed on its container."
+  (let ((online (or #+unix (let ((n (ignore-errors (sysconf $sc-nprocessors-onln))))
+                             (and (integerp n) (plusp n) n))
+                    #+windows (ignore-errors
+                               (parse-integer (uiop:getenv "NUMBER_OF_PROCESSORS")))
+                    1)))
+    (max 1 (min online
+                (or (ignore-errors (affinity-core-count)) online)
+                (or (ignore-errors (cgroup-core-limit)) online)))))
 
 (defun prepare-for-parallelization (&optional (num-workers (count-logical-cores)))
   "Create a worker pool if none exists or if NUM-WORKERS has changed.
@@ -303,35 +349,62 @@ NOTE: This must be called before computations can be done.
                  (1+ (%gray-bit (floor n 2))))))
     (1- (%gray-bit (1+ n)))))
 
+(global-vars:define-global-var **random-state-lock** (bt:make-lock "QVM random state lock")
+  "A lock that serializes the derivation of new random states from MT19937:*RANDOM-STATE*.")
+
+(defun random-key (length)
+  "Return a vector of LENGTH random (UNSIGNED-BYTE 32)s drawn from MT19937:*RANDOM-STATE*."
+  (let ((key (make-array length :element-type '(unsigned-byte 32))))
+    (dotimes (i length key)
+      (setf (aref key i) (random #x100000000)))))
+
+(defun integer-key (n)
+  "Return the (UNSIGNED-BYTE 32) digits of the non-negative integer N, least significant first, as a vector of length at least one."
+  (let ((key (make-array (max 1 (ceiling (integer-length n) 32))
+                         :element-type '(unsigned-byte 32))))
+    (dotimes (i (length key) key)
+      (setf (aref key i) (ldb (byte 32 (* 32 i)) n)))))
+
 (defun seeded-random-state (seed)
-  "Return an MT19937 random state that has been initialized from SEED,
-which should be either NIL (meaning to use the current value of
-MT19937:*RANDOM-STATE*), or an integer or a specialized vector
-of (unsigned-byte 32), which will result in a reproducible random
-state."
+  "Return a new MT19937 random state that has been initialized from SEED, which should be either NIL, a non-negative integer, or a specialized vector of (UNSIGNED-BYTE 32).
+
+An integer or vector seed results in a reproducible random state, and distinct integers result in distinct random states. NIL results in a random state seeded from the current value of MT19937:*RANDOM-STATE*, which may be done safely from several threads at once."
   (check-type seed
               (or null
-                  integer
+                  (integer 0)
                   (array (unsigned-byte 32) (*))))
   ;; MAKE-RANDOM-OBJECT is not exported, but it the recommended
   ;; function to use for seeding in the MT19937 sources.
-  (etypecase seed
-    (null
-     mt19937:*random-state*)
-    (array
-     (mt19937::make-random-object :state (mt19937:init-random-state seed)))
-    (integer
-     ;; Integer seeds must be non-zero for MT19937
-     (when (zerop seed)
-       (setf seed 1))
-     (mt19937::make-random-object :state (mt19937:init-random-state seed)))))
+  (mt19937::make-random-object
+   :state (mt19937:init-random-state
+           (etypecase seed
+             (null
+              (bt:with-lock-held (**random-state-lock**)
+                (random-key 8)))
+             (array
+              seed)
+             ;; MT19937 can be seeded directly with a non-zero 32-bit
+             ;; integer; other integers are seeded with their digits.
+             ((integer 1 #xFFFFFFFF)
+              seed)
+             (integer
+              (integer-key seed))))))
 
 (defun initialize-random-state ()
   "Initialize the active MT19937 random state using the current time."
   (setf mt19937:*random-state* (mt19937:make-random-state t)))
 
+(defun cl-random-state ()
+  "Return a new CL:RANDOM-STATE seeded from MT19937:*RANDOM-STATE*."
+  #+sbcl
+  (sb-ext:seed-random-state (random-key 8))
+  #-sbcl
+  (make-random-state t))
+
 (defmacro with-random-state ((state) &body body)
-  `(let ((mt19937:*random-state* ,state))
+  "Execute BODY with the MT19937 random state STATE as the source of randomness. CL:*RANDOM-STATE* is also bound to a state seeded from STATE, so that randomness from CL:RANDOM (as used by the stabilizer QVM) is reproducible too."
+  `(let* ((mt19937:*random-state* ,state)
+          (*random-state* (cl-random-state)))
      ,@body))
 
 (defun round-up-to-next-multiple (x multiple)
@@ -343,32 +416,48 @@ state."
 
 ;;; Macros for parallel processing
 
+(defun call-on-ranges-in-parallel (function ranges)
+  "Call the function FUNCTION on the START and END of each cons (START . END) in the list RANGES using the workers of LPARALLEL:*KERNEL*. Return a vector of the results, in the order of RANGES.
+
+Every call has finished when this function returns, even by a nonlocal exit, because the calls may use data that the caller is about to abandon."
+  (let ((channel (lparallel:make-channel))
+        (results (make-array (length ranges)))
+        (outstanding 0))
+    (declare (type alexandria:non-negative-fixnum outstanding))
+    (flet ((call (k start end)
+             (setf (svref results k) (funcall function start end))
+             nil))
+      (unwind-protect
+           (progn
+             (loop :for (start . end) :in ranges
+                   :for k :from 0
+                   :do (lparallel:submit-task channel #'call k start end)
+                       (incf outstanding))
+             (loop :until (zerop outstanding)
+                   :do (decf outstanding)
+                       (lparallel:receive-result channel)))
+        (loop :until (zerop outstanding)
+              :do (decf outstanding)
+                  (ignore-errors (lparallel:receive-result channel)))))
+    results))
+
 (defmacro with-parallel-subdivisions ((start end count &key num-divisions force-parallel) &body body)
-  (alexandria:with-gensyms (channel num-tasks-submitted)
+  (alexandria:with-gensyms (compute-part)
     (alexandria:once-only (count num-divisions)
       `(when (plusp ,count)
-         (flet ((compute-part (,start ,end)
+         (flet ((,compute-part (,start ,end)
                   (declare (type fixnum ,start ,end))
                   ,@body))
-           (declare (dynamic-extent #'compute-part))
            (cond
              ;; Do we want to parallelize? Maybe not...
              ((and (not ,force-parallel) (< ,count (expt 2 *qubits-required-for-parallelization*)))
-              (compute-part 0 ,count))
+              (,compute-part 0 ,count))
              ;; Fire on all cylinders.
              (t
-              (let ((,channel (lparallel:make-channel))
-                    (,num-tasks-submitted 0))
-                (declare (type (and fixnum unsigned-byte) ,num-tasks-submitted))
-                (map-subdivisions (lambda (,start ,end)
-                                    (declare (type fixnum ,start ,end))
-                                    (incf ,num-tasks-submitted)
-                                    (lparallel:submit-task ,channel #'compute-part ,start ,end))
-                                  ,count
-                                  (or ,num-divisions (lparallel:kernel-worker-count)))
-                (loop :repeat ,num-tasks-submitted
-                      :do (lparallel:receive-result ,channel)))))
-           nil)))))
+              (call-on-ranges-in-parallel
+               #',compute-part
+               (subdivide ,count (or ,num-divisions (lparallel:kernel-worker-count)))))))
+         nil))))
 
 
 (defmacro pdotimes ((i n &optional ret) &body body)
@@ -394,7 +483,7 @@ whether the number of iterations N exceeds the threshold set by
 
 (defmacro psum-dotimes ((i range) &body body)
   "Compute the sum of BODY for I in ranging over 0 <= I < RANGE. RANGE must be a non-negative fixnum."
-  (alexandria:with-gensyms (sum partial-sum start end ch num-tasks worker-function range-once ranges)
+  (alexandria:with-gensyms (sum partial-sum start end worker-function range-once)
     `(let ((,range-once ,range))
        (declare (type alexandria:non-negative-fixnum ,range-once))
        (if (< ,range-once (expt 2 *qubits-required-for-parallelization*))
@@ -411,18 +500,13 @@ whether the number of iterations N exceeds the threshold set by
                             :for ,i :of-type alexandria:non-negative-fixnum :from ,start :below ,end
                             :do (incf ,partial-sum (the flonum (progn ,@body)))
                             :finally (return ,partial-sum)))))
-             (declare (dynamic-extent #',worker-function)
-                      (ftype (function (alexandria:non-negative-fixnum alexandria:non-negative-fixnum) flonum) ,worker-function))
-             (let* ((,ch (lparallel:make-channel))
-                    (,num-tasks (lparallel:kernel-worker-count))
-                    (,ranges (subdivide ,range-once ,num-tasks)))
-               (declare (type lparallel:channel ,ch)
-                        (type alexandria:non-negative-fixnum ,num-tasks)
-                        (type list ,ranges))
-               (loop :for (,start . ,end) :in ,ranges
-                     :do (lparallel:submit-task ,ch #',worker-function ,start ,end))
-               (loop :repeat (length ,ranges)
-                     :sum (the flonum (lparallel:receive-result ,ch)) :of-type flonum)))))))
+             (declare (ftype (function (alexandria:non-negative-fixnum alexandria:non-negative-fixnum) flonum) ,worker-function))
+             ;; Add the partial sums in a fixed order, so that the
+             ;; result doesn't depend on which worker finishes first.
+             (loop :for ,partial-sum :across (call-on-ranges-in-parallel
+                                              #',worker-function
+                                              (subdivide ,range-once (lparallel:kernel-worker-count)))
+                   :sum (the flonum ,partial-sum) :of-type flonum))))))
 
 (defun power-of-two-p (n)
   "Is N equal to some non-negative integer power of two?"

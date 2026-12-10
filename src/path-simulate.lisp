@@ -67,11 +67,19 @@ PARSED-PROG must be a program that only contains gate applications."
           "Only gate applications are allowed for PATH-SIMULATE.")
   (let ((sums (make-array (length final-classical-states)
                           :element-type 'cflonum
-                          :initial-element (cflonum 0))))
+                          :initial-element (cflonum 0)))
+        ;; Map each final state to every position at which it was
+        ;; requested.
+        (positions (make-hash-table)))
     (declare (type (simple-array cflonum (*)) sums))
+    (let ((i 0))
+      (map nil (lambda (state)
+                 (push i (gethash state positions))
+                 (incf i))
+           final-classical-states))
     (labels ((accumulate-amplitude (classical-state amplitude)
                (declare (type cflonum amplitude))
-               (alexandria:when-let (p (position classical-state final-classical-states))
+               (dolist (p (gethash classical-state positions))
                  (incf (aref sums p) amplitude)))
 
              (descend (program amplitude classical-state)

@@ -17,7 +17,8 @@
 
 (defun format-log (level &rest rest)
   "Send a message to syslog."
-  (apply #'cl-syslog:format-log *logger* level rest))
+  (when *logger*
+    (apply #'cl-syslog:format-log *logger* level rest)))
 
 (defun setup-logger (&optional message)
   "Easy set up of logger dynamic variable."
